@@ -35,6 +35,7 @@ import time
 from collections import deque
 from typing import NamedTuple
 
+from .paths import tool_env
 from .probes import nearest_rank
 
 # users:(("chrome",pid=4958,fd=66))  — first process owning the socket.
@@ -307,7 +308,8 @@ class AppTraffic:
             return False
         try:
             proc = subprocess.Popen(["ss", "-tinpH"], stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL)
+                                    stderr=subprocess.DEVNULL,
+                                    env=tool_env())
         except OSError:
             return False
         raw = read_bounded(proc, self.MAX_SS_BYTES, self.POLL_DEADLINE_S)

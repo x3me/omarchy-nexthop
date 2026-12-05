@@ -33,6 +33,8 @@ import threading
 import time
 from collections import deque
 
+from .paths import tool_env
+
 # `iw event -t` line: "<secs>.<usecs>: <ifname> (phy #N): <event...>". The
 # timestamp is CLOCK_REALTIME — the clock the daemon stamps with — and it
 # is optional so recorded fixtures read the same with or without it.
@@ -128,6 +130,7 @@ class NlEvents(threading.Thread):
         self._proc = subprocess.Popen(
             ["iw", "event", "-t"], stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, errors="replace", bufsize=1,
+            env=tool_env(),
         )
         try:
             while not self._stop.is_set():

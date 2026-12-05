@@ -89,3 +89,21 @@ def db_path() -> Path:
 
 def lock_path() -> Path:
     return state_dir() / LOCK
+
+
+def tool_env() -> dict:
+    """The environment for a tool whose output we parse (#20).
+
+    ping, iw, ss, ip and nmcli translate their output under the user's
+    locale: zh_CN ping prints `时间=21.5 毫秒`, which no pattern here
+    matches, so the ICMP instrument read as 100 % loss on a working line.
+    C.UTF-8 pins the messages to the English the parsers were written
+    against and keeps UTF-8, so an SSID still reaches `net.clean_name`
+    as itself. Built fresh per call: the daemon's own environment is left
+    alone, and anything else it carries (PATH, HOME) passes through.
+    """
+    env = dict(os.environ)
+    env.pop("LANGUAGE", None)    # GNU gettext reads it ahead of LC_ALL
+    env["LC_ALL"] = "C.UTF-8"
+    env["LANG"] = "C.UTF-8"
+    return env

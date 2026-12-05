@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from .paths import tool_env
+
 
 def _run(cmd, timeout=2.0) -> Optional[str]:
     code, stdout = _run_status(cmd, timeout)
@@ -34,7 +36,8 @@ def _run_status(cmd, timeout=2.0):
         return None, None
     try:
         out = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False
+            cmd, capture_output=True, text=True, timeout=timeout, check=False,
+            env=tool_env(),
         )
     except (subprocess.TimeoutExpired, OSError):
         return None, None
@@ -269,7 +272,7 @@ def _main_table() -> Optional[str]:
     try:
         proc = subprocess.Popen(["ip", "-j", "route", "show", "table", "main"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, env=tool_env())
     except OSError:
         return None
     return read_bounded(proc, ROUTE_TABLE_MAX_BYTES, ROUTE_TABLE_DEADLINE_S)

@@ -16,6 +16,8 @@ import threading
 import time
 from collections import deque
 
+from .paths import tool_env
+
 
 def nearest_rank(ordered, p: float):
     """Nearest-rank percentile of a NON-EMPTY sorted sequence.
@@ -321,7 +323,7 @@ class PingProbe(threading.Thread):
         self._reset_tracking()
         self._proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1,
+            text=True, bufsize=1, env=tool_env(),
         )
         try:
             for line in self._proc.stdout:
