@@ -145,29 +145,32 @@ BarWidget {
   // panel header through barstate.js, so the two cannot drift apart again.
   readonly property string glyph: BarState.stateGlyph(netState, index)
 
-  readonly property string barText: {
-    if (netState === "no-daemon") return glyph
-    if (netState === "captive") return glyph
+  // The figure beside the glyph: score, lag or how long something has been
+  // down; "" when the glyph says it all.
+  readonly property string barLabel: {
+    if (netState === "no-daemon" || netState === "captive") return ""
     if (netState === "local-down" || netState === "wan-down"
         || netState === "tunnel-down") {
       var since = live && live.down_since ? live.down_since : 0
-      if (!since) return glyph
+      if (!since) return ""
       var s = Math.max(0, Math.round(Date.now() / 1000 - since))
       var m = Math.floor(s / 60)
-      return glyph + " " + (m > 0 ? m + "m" + (s % 60) + "s" : s + "s")
+      return m > 0 ? m + "m" + (s % 60) + "s" : s + "s"
     }
     if (netState === "dns-failing") {
       var began = live && live.lookups ? live.lookups.since : 0
-      if (!began) return glyph
+      if (!began) return ""
       var d = Math.max(0, Math.round(Date.now() / 1000 - began))
       var dm = Math.floor(d / 60)
-      return glyph + " " + (dm > 0 ? dm + "m" + (d % 60) + "s" : d + "s")
+      return dm > 0 ? dm + "m" + (d % 60) + "s" : d + "s"
     }
-    if (displayMode === "Icon only") return glyph
+    if (displayMode === "Icon only") return ""
     if (displayMode === "Lag")
-      return glyph + " " + (lagNow !== null ? Math.round(lagNow) + "ms" : "--")
-    return glyph + " " + (index !== null ? index : "--")
+      return lagNow !== null ? Math.round(lagNow) + "ms" : "--"
+    return index !== null ? String(index) : "--"
   }
+
+  readonly property string barText: barLabel === "" ? glyph : glyph + " " + barLabel
 
   // ---- panel wiring (same shape contract as weather / vitals) --------------
   function injectPanel() {
@@ -243,15 +246,50 @@ BarWidget {
     text: root.barText
   }
 
+  TextMetrics {
+    id: labelWidth
+    font.family: button.fontFamily
+    font.pixelSize: button.fontSize
+    text: root.barLabel
+  }
+
+  // Whether this shell's BarIconButton has a label slot (4.5 on). Read once
+  // the button exists; a Binding is the only way to write a property the
+  // type may not declare without failing to load where it does not.
+  property bool hasLabelSlot: false
+  Component.onCompleted: hasLabelSlot = ("labelText" in button)
+  Binding {
+    target: button
+    property: "labelText"
+    value: button.splitLabel ? root.barLabel : ""
+    when: root.hasLabelSlot
+  }
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.barText
+    // #17: since the shell's 2026-10 icon normalisation (4.5), `text` is
+    // drawn by OpticalGlyph, which scales its whole ink to one icon box, so
+    // "󰓅 92" came out at half size. The same release added `labelText`, a
+    // plain Text at the bar's font beside the glyph: the figure rides there
+    // and only the glyph is scaled. Older shells have no such slot (assigning
+    // it would stop the plugin loading), and draw `text` unscaled, so they
+    // keep the combined string. A vertical bar keeps it too: its slot is the
+    // bar's width, and a label beside the glyph would not fit.
+    readonly property bool splitLabel: root.hasLabelSlot && !vertical
+    text: splitLabel ? root.glyph : root.barText
     // Never narrower than a normal icon slot, so an icon-only display mode
     // still lines up with its neighbours.
-    slotSize: Math.max(Style.bar.iconSlot,
-                       Math.ceil(textWidth.advanceWidth) + Style.space(10))
+    slotSize: {
+      if (!splitLabel)
+        return Math.max(Style.bar.iconSlot,
+                        Math.ceil(textWidth.advanceWidth) + Style.space(10))
+      if (root.barLabel === "") return Style.bar.iconSlot
+      return Math.max(Style.bar.iconSlot,
+                      canvasSize + Style.space(4)
+                      + Math.ceil(labelWidth.advanceWidth) + Style.space(10))
+    }
     foreground: root.stateColor
     useActiveColor: false
     tooltipText: {
