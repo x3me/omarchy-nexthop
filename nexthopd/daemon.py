@@ -1502,6 +1502,8 @@ class Daemon:
                                   targets_fn=self._probe_targets)
         self.last_apps_poll = 0.0
         self.last_content_test = 0.0
+        # Seeded from the store once the network is known (item 42).
+        self._content_seeded = False
         # Set while a due content check is waiting for the link to settle.
         self._check_waiting_since = None
         # Set while a due content check is waiting for a quiet line.
@@ -2168,6 +2170,7 @@ class Daemon:
         if not self.config["contentSpeed"]:
             return
         interval = max(15, int(self.config["contentSpeedIntervalMin"])) * 60
+        self._seed_last_content_test()
         boost_at = getattr(self, "_content_boost_at", None)
         due = (now - self.last_content_test >= interval) or \
               (boost_at is not None and now >= boost_at)
@@ -2263,6 +2266,32 @@ class Daemon:
                 self.content_running = False
 
         threading.Thread(target=run, daemon=True, name="content-test").start()
+
+    def _seed_last_content_test(self):
+        """Carry the schedule across a restart (item 42).
+
+        `last_content_test` lives in memory, so every version handover and
+        shell restart started at 0.0 and spent a fresh ~40 MB check two
+        minutes later however recent the last one was (16:22, then 16:28
+        after the 0.2.71 handover), on the same per-address quota 0.2.71
+        moved the probes off. The newest stored check on this network,
+        run or skipped-busy, is when the slot was last used. Only this
+        network's: a check elsewhere says nothing about this line, and a
+        network change has its own prompt check. Once per daemon, and only
+        once the network has a name, so a start before the link is up does
+        not seed from nothing.
+        """
+        if self._content_seeded:
+            return
+        network = self._network_name()
+        if not network:
+            return
+        self._content_seeded = True
+        for t in self.store.tests(limit=20, kind="content"):
+            if t.get("network") == network:
+                self.last_content_test = max(self.last_content_test,
+                                             float(t["ts"]))
+                return
 
     def _network_name(self) -> str:
         snap = self.link.latest

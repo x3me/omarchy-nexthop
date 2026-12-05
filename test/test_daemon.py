@@ -2241,6 +2241,33 @@ class CheckGateEndToEnd(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+    def test_a_restart_keeps_the_schedule(self):
+        """Item 42: a fresh daemon used to start at 0.0 and spend a check
+        two minutes after every handover."""
+        self.d.last_content_test = 0.0
+        self.d._busy_at = self.now - 100
+        self.d._network_name = lambda: "x3me"
+        self.d.store.put_test(int(self.now - 600), "content", "cloudflare",
+                              ok=True, network="x3me")
+        self.assertEqual(self.run_check(), self.d.store.tests(limit=5, kind="content"))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.d.last_content_test, int(self.now - 600))
+
+    def test_a_check_on_another_network_does_not_seed(self):
+        self.d.last_content_test = 0.0
+        self.d._busy_at = self.now - 100
+        self.d._network_name = lambda: "x3me"
+        self.d.store.put_test(int(self.now - 600), "content", "cloudflare",
+                              ok=True, network="hotel")
+        self.run_check()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_no_network_yet_waits_to_seed(self):
+        self.d._network_name = lambda: ""
+        self.d._seed_last_content_test()
+        self.assertFalse(self.d._content_seeded)
+
+
 class SpeedTrustEndToEnd(unittest.TestCase):
     """The same thing through speed_score, where the samples come from the
     store and the peak has to be matched to this network."""
