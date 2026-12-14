@@ -33,6 +33,7 @@ Item {
   // which is exactly right for the first update that ships this check.
   property string manifestVersion: ""
   property int lastRetiredPid: 0
+  property int lastKilledPid: 0
 
   // ---- liveness ------------------------------------------------------------
   //
@@ -67,7 +68,8 @@ Item {
       root.staleStrikes += 1
       if (root.staleStrikes < 2) return
       root.staleStrikes = 0
-      root.retire(root.livePid, root.liveStart)
+      var force = (root.livePid === root.lastRetiredPid)
+      root.retire(root.livePid, root.liveStart, force)
     }
   }
 
@@ -127,20 +129,28 @@ Item {
     root.retire(pid, startTicks)
   }
 
-  function retire(pid, startTicks) {
-    // Retire each pid once — if the respawn comes back stale too,
-    // something else is wrong and looping SIGTERMs will not fix it.
-    if (pid === lastRetiredPid) return
-    lastRetiredPid = pid
+  function retire(pid, startTicks, force) {
+    // Retire each pid once with SIGTERM, and escalate once with SIGKILL if
+    // the snapshot stays stale (e.g. a dead main thread that can no longer
+    // run Python's SIGTERM handler).
+    if (force) {
+      if (pid === lastKilledPid) return
+      lastKilledPid = pid
+    } else {
+      if (pid === lastRetiredPid) return
+      lastRetiredPid = pid
+    }
     // Authorizing the signal is `nexthop retire`'s job, not a shell
-    // one-liner's: it must belong to this user, its argv must be exactly a
-    // python interpreter running `-m nexthopd`, and its start time must
-    // match the one the daemon published — a recycled pid can share a
-    // number, never a start time. Doing it in Python makes those three
-    // checks testable, which the one-liner never was.
-    retireProc.command = ["sh", "-c",
-      'cd "$1" && exec python3 -m nexthopd.cli retire --pid "$2" --start "$3"',
-      "sh", root.pluginDir, String(pid), String(startTicks)]
+    // one-liner's: it must belong to this user, its argv (or zombie stat
+    // comm) must match nexthopd, and its start time must match the one the
+    // daemon published.
+    retireProc.command = force
+      ? ["sh", "-c",
+         'cd "$1" && exec python3 -m nexthopd.cli retire --pid "$2" --start "$3" --force',
+         "sh", root.pluginDir, String(pid), String(startTicks)]
+      : ["sh", "-c",
+         'cd "$1" && exec python3 -m nexthopd.cli retire --pid "$2" --start "$3"',
+         "sh", root.pluginDir, String(pid), String(startTicks)]
     retireProc.running = true
     respawnTimer.restart()
   }
