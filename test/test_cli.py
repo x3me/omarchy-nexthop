@@ -103,6 +103,45 @@ class RetireAuthorization(unittest.TestCase):
         self.assertEqual(r.returncode, 1)      # refused, not a syntax error
         self.assertEqual(r.stderr, b"")
 
+    def test_zombie_python_leader_authorized_only_with_exact_start(self):
+        # Issue #22: when the main thread dies while worker threads live,
+        # /proc/<pid>/cmdline becomes empty while stat stays Z with comm
+        # python* and the original start time.
+        p = subprocess.Popen([sys.executable, "-c", "pass"],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: p.wait())
+        # Wait until the child exits and becomes a zombie (not yet reaped).
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with open(f"/proc/{p.pid}/stat", "rb") as f:
+                data = f.read()
+            state = data[data.rindex(b")") + 2:].split()[0]
+            if state == b"Z":
+                break
+            time.sleep(0.02)
+        self.assertEqual(state, b"Z")
+        start = self.ticks(p.pid)
+        self.assertGreater(start, 0)
+        self.assertTrue(self.auth(p.pid, start))
+        self.assertFalse(self.auth(p.pid, start + 1))
+        self.assertFalse(self.auth(p.pid, 0))
+
+    def test_retire_force_sends_sigkill(self):
+        import argparse, signal
+        from nexthopd import cli
+        p = self.daemon_shaped()
+        start = self.ticks(p.pid)
+        sent = []
+        orig_kill = os.kill
+        os.kill = lambda pid, sig: sent.append((pid, sig))
+        try:
+            self.assertEqual(cli.cmd_retire(argparse.Namespace(pid=p.pid, start=start, force=False)), 0)
+            self.assertEqual(cli.cmd_retire(argparse.Namespace(pid=p.pid, start=start, force=True)), 0)
+        finally:
+            os.kill = orig_kill
+        self.assertEqual(sent, [(p.pid, signal.SIGTERM), (p.pid, signal.SIGKILL)])
+
 
 class PeakSignalAuthorization(unittest.TestCase):
     """`nexthop peak` signals only a verified lock holder. SIGUSR1's default

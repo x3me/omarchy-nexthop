@@ -2928,6 +2928,8 @@ class Daemon:
     def loop(self):
         tick = 0.5
         while self.running:
+            if getattr(self, "_watchdog", None) is not None:
+                self._watchdog.beat()
             now = time.time()
             self.config.refresh()
             self.restart_probes_if_settings_changed()
@@ -3007,15 +3009,59 @@ class Daemon:
         self.nl_events.start()
         self.link.start()
         self.start_probes()
+        self._watchdog = MainLoopWatchdog()
+        self._watchdog.start()
         try:
             self.loop()
         finally:
+            self._watchdog.stop()
             for p in self.probes:
                 p.stop()
             self.link.stop()
             self.nl_events.stop()
             self.store.close()
         return 0
+
+
+class MainLoopWatchdog:
+    """Exit the process if the main loop dies or stops ticking.
+
+    Uses monotonic time (which pauses across Linux suspend) so sleep/wake
+    does not false-trigger. When the main thread disappears (zombie leader)
+    or stops beating past `timeout_s`, `on_hang` fires — defaulting to
+    `os._exit(1)` so the flock is released and supervision respawns cleanly.
+    """
+
+    def __init__(self, timeout_s: float = 30.0, check_interval_s: float = 5.0,
+                 clock=time.monotonic, main_alive=None, on_hang=None):
+        self.timeout_s = timeout_s
+        self.check_interval_s = check_interval_s
+        self._clock = clock
+        self._main_alive = main_alive or (lambda: threading.main_thread().is_alive())
+        self._on_hang = on_hang or (lambda: os._exit(1))
+        self._last_beat = self._clock()
+        self._stop = threading.Event()
+        self._thread = None
+
+    def beat(self):
+        self._last_beat = self._clock()
+
+    def start(self):
+        self.beat()
+        self._thread = threading.Thread(
+            target=self._run, name="watchdog", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+    def _run(self):
+        while not self._stop.wait(self.check_interval_s):
+            if not self._main_alive() or (self._clock() - self._last_beat) > self.timeout_s:
+                self._on_hang()
+                return
 
 
 def main():

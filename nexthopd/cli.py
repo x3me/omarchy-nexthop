@@ -127,9 +127,10 @@ def authorized_to_retire(pid: int, want_start: int) -> bool:
     equal the one the daemon published. A recycled pid can reproduce the
     number but never the start time.
 
-    This lives here rather than in a shell one-liner because the one-liner
-    could not be tested and, as it turned out, did not run at all: the
-    NUL it passed to `tr` truncated the script at execve.
+    When the main thread has died while worker threads remain alive (a
+    zombie thread-group leader, state Z), the kernel clears /proc/<pid>/cmdline.
+    In that case argv is empty, so require an exact non-zero start time match
+    alongside uid, state Z, and a python comm from /proc/<pid>/stat.
     """
     try:
         if os.stat(f"/proc/{pid}").st_uid != os.getuid():
@@ -141,28 +142,35 @@ def authorized_to_retire(pid: int, want_start: int) -> bool:
             data = f.read(4096)
     except (OSError, ValueError):
         return False
-    if len(argv) < 3 or "python" not in os.path.basename(argv[0]):
+    try:
+        lpar = data.index(b"(")
+        rpar = data.rindex(b")")
+        comm = data[lpar + 1:rpar].decode("utf-8", "replace")
+        fields = data[rpar + 2:].split()
+        state = fields[0]
+        start = int(fields[19])
+    except (ValueError, IndexError):
         return False
-    if argv[1] != "-m" or argv[2] != "nexthopd" or len(argv) > 3:
+    if want_start and start != want_start:
         return False
-    if want_start:
-        try:
-            start = int(data[data.rindex(b")") + 2:].split()[19])
-        except (ValueError, IndexError):
+    if argv:
+        if len(argv) != 3 or "python" not in os.path.basename(argv[0]):
             return False
-        if start != want_start:
+        if argv[1] != "-m" or argv[2] != "nexthopd":
             return False
-    return True
+        return True
+    return bool(want_start) and state == b"Z" and "python" in comm
 
 
 def cmd_retire(args):
-    """SIGTERM a stale daemon, but only once its identity checks out."""
+    """SIGTERM (or SIGKILL with --force) a stale daemon, identity-checked."""
     if args.pid <= 0 or args.pid == os.getpid():
         return 1
     if not authorized_to_retire(args.pid, args.start):
         return 1
+    sig = signal.SIGKILL if getattr(args, "force", False) else signal.SIGTERM
     try:
-        os.kill(args.pid, signal.SIGTERM)
+        os.kill(args.pid, sig)
     except OSError:
         return 1
     return 0
@@ -411,6 +419,7 @@ def main(argv=None):
     rt = sub.add_parser("retire")
     rt.add_argument("--pid", type=int, required=True)
     rt.add_argument("--start", type=int, default=0)
+    rt.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     return {"live": cmd_live, "query": cmd_query, "events": cmd_events,
             "tests": cmd_tests, "peak": cmd_peak, "report": cmd_report,

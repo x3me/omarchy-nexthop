@@ -2767,3 +2767,50 @@ class InstrumentPool(unittest.TestCase):
         tcp = [t for _, kind, t in pool if kind == "tcp"]
         self.assertEqual(len(tcp), len(set(tcp)))
         self.assertIn(("tcp-cf", "tcp", "1.1.1.1:443"), pool)
+
+
+class MainLoopWatchdogTests(unittest.TestCase):
+    def test_fires_when_beats_stop(self):
+        now = [100.0]
+        fired = []
+        wd = daemon_mod.MainLoopWatchdog(
+            timeout_s=10.0, check_interval_s=0.02,
+            clock=lambda: now[0], main_alive=lambda: True,
+            on_hang=lambda: fired.append(True))
+        wd.start()
+        self.addCleanup(wd.stop)
+        time.sleep(0.06)
+        self.assertEqual(fired, [])
+        now[0] = 115.0
+        time.sleep(0.08)
+        self.assertEqual(fired, [True])
+
+    def test_fires_when_main_thread_is_dead(self):
+        alive = [True]
+        fired = []
+        wd = daemon_mod.MainLoopWatchdog(
+            timeout_s=60.0, check_interval_s=0.02,
+            clock=lambda: 100.0, main_alive=lambda: alive[0],
+            on_hang=lambda: fired.append(True))
+        wd.start()
+        self.addCleanup(wd.stop)
+        time.sleep(0.05)
+        self.assertEqual(fired, [])
+        alive[0] = False
+        time.sleep(0.08)
+        self.assertEqual(fired, [True])
+
+    def test_beats_keep_watchdog_quiet(self):
+        now = [100.0]
+        fired = []
+        wd = daemon_mod.MainLoopWatchdog(
+            timeout_s=10.0, check_interval_s=0.02,
+            clock=lambda: now[0], main_alive=lambda: True,
+            on_hang=lambda: fired.append(True))
+        wd.start()
+        for _ in range(4):
+            now[0] += 5.0
+            wd.beat()
+            time.sleep(0.03)
+        wd.stop()
+        self.assertEqual(fired, [])
