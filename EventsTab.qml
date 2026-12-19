@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // What happened: outages and disruptions with durations and the leg named,
@@ -473,12 +474,12 @@ Column {
           if (k === "roam" || k === "vpn") return "#bb9af7"
           if (k === "associate") return tab.panel.okTone
           var s = modelData.first ? modelData.first.severity : undefined
-          if (s === "critical") return Color.urgent
+          if (s === "critical") return Commons.Color.urgent
           if (s === "warn") return tab.panel.warnTone
           // Rows written before 0.2.13 stored every link fault as "info".
           if (k === "kick" || k === "drop" || k === "rate-drop")
             return tab.panel.warnTone
-          return Color.accent
+          return Commons.Color.accent
         }
 
         Text {
@@ -517,7 +518,7 @@ Column {
           horizontalAlignment: Text.AlignRight
           text: tab.episodeDuration(eventRow.modelData)
           color: eventRow.modelData.count === 1 && !eventRow.modelData.first.ended_ts
-            ? Color.urgent : tab.panel.dim
+            ? Commons.Color.urgent : tab.panel.dim
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.caption
         }
@@ -564,10 +565,10 @@ Column {
       width: copyText.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: copyHover.hovered
-        ? Style.hoverFillFor(tab.panel.fg, Color.accent)
-        : Style.normalFillFor(tab.panel.fg, Color.accent)
+        ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
+        : Style.normalFillFor(tab.panel.fg, Commons.Color.accent)
       border.width: Style.normalBorderWidth
-      border.color: Style.normalBorderFor(tab.panel.fg, Color.accent)
+      border.color: Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
 
       Text {
         id: copyText

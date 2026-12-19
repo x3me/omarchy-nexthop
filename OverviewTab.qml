@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "format.js" as Fmt
 
@@ -354,7 +355,7 @@ Column {
     width: parent.width
     height: Style.space(96)
     points: tab.panel.recentPoints
-    wanColor: Color.accent
+    wanColor: Commons.Color.accent
     localColor: tab.panel.dim
     showScale: true
     fontFamily: tab.panel.fontFamily
@@ -384,10 +385,10 @@ Column {
       }
     }
 
-    LegendEntry { tint: Color.accent; label: "wan leg" }
+    LegendEntry { tint: Commons.Color.accent; label: "wan leg" }
     LegendEntry { tint: "#bb9af7"; label: "tunnel"; visible: tab.tunnelInView }
     LegendEntry { tint: tab.panel.dim; label: "local leg" }
-    LegendEntry { tint: Color.urgent; label: "packet loss"; tick: true }
+    LegendEntry { tint: Commons.Color.urgent; label: "packet loss"; tick: true }
   }
 
   PanelSeparator { width: parent.width }
@@ -418,7 +419,7 @@ Column {
             var r = tab.live && tab.live.rates ? tab.live.rates.rx_bps : null
             return "󰇚 " + Fmt.rate(r)
           }
-          color: Color.accent
+          color: Commons.Color.accent
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.subtitle
         }
@@ -441,10 +442,10 @@ Column {
       width: runLabel.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: runHover.hovered
-        ? Style.hoverFillFor(tab.panel.fg, Color.accent)
-        : Style.normalFillFor(tab.panel.fg, Color.accent)
+        ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
+        : Style.normalFillFor(tab.panel.fg, Commons.Color.accent)
       border.width: Style.normalBorderWidth
-      border.color: Style.normalBorderFor(tab.panel.fg, Color.accent)
+      border.color: Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
 
       Text {
         id: runLabel
