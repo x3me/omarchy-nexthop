@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "barstate.js" as BarState
 
@@ -25,8 +26,13 @@ Panel {
   readonly property var barIdentity: hostWidget || root
 
   // ---- palette -------------------------------------------------------------
-  readonly property color fg: bar ? bar.foreground : Color.popups.text
-  readonly property color dim: Color.muted
+  readonly property color fg: BarState.contrast((Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground), (Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background)) >= 4.5
+    ? (Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground)
+    : (BarState.luminance((Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background)) > 0.179 ? "#000000" : "#ffffff")
+  readonly property color dim: Qt.rgba(
+    fg.r * 0.8 + (Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background).r * 0.2,
+    fg.g * 0.8 + (Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background).g * 0.2,
+    fg.b * 0.8 + (Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background).b * 0.2, 1)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color okTone: "#9ece6a"
   readonly property color warnTone: "#e0af68"
@@ -63,7 +69,7 @@ Panel {
     if (idx === null || idx === undefined) return dim
     if (idx >= 80) return okTone
     if (idx >= 50) return warnTone
-    return Color.urgent
+    return Commons.Color.urgent
   }
 
   // ---- state files ---------------------------------------------------------
@@ -423,7 +429,7 @@ Panel {
                   }
                   color: root.stale ? root.warnTone
                     : (root.live && root.live.state !== "online"
-                       ? Color.urgent : root.dim)
+                       ? Commons.Color.urgent : root.dim)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.letterSpacing: 1
@@ -525,12 +531,12 @@ Panel {
                    - setupWidth) / (root.tabNames.length - 1)
               height: Style.space(26)
               color: selected
-                ? Style.selectedFillFor(root.fg, Color.accent)
+                ? Style.selectedFillFor(root.fg, Commons.Color.accent)
                 : (tabHover.hovered
-                   ? Style.hoverFillFor(root.fg, Color.accent)
-                   : Style.normalFillFor(root.fg, Color.accent))
+                   ? Style.hoverFillFor(root.fg, Commons.Color.accent)
+                   : Style.normalFillFor(root.fg, Commons.Color.accent))
               border.width: selected ? 0 : Style.normalBorderWidth
-              border.color: Style.normalBorderFor(root.fg, Color.accent)
+              border.color: Style.normalBorderFor(root.fg, Commons.Color.accent)
 
               Text {
                 textFormat: Text.PlainText

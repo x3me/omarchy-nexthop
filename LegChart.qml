@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import "readout.js" as Readout
 
 // The two-leg latency chart: local leg as a dim band from the baseline, wan
@@ -20,20 +21,20 @@ Canvas {
   id: chart
 
   property var points: []
-  property color wanColor: Color.accent
+  property color wanColor: Commons.Color.accent
   property color tunnelColor: "#bb9af7"
-  property color localColor: Color.muted
-  property color lossColor: Color.urgent
-  property color axisColor: Qt.rgba(Color.popups.text.r, Color.popups.text.g,
-                                    Color.popups.text.b, 0.15)
+  property color localColor: Commons.Color.muted
+  property color lossColor: Commons.Color.urgent
+  property color axisColor: Qt.rgba((Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground).r, (Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground).g,
+                                    (Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground).b, 0.15)
   property real minScaleMs: 20
   // Larger charts label their scale; the compact overview chart stays clean.
   property bool showScale: false
   property string fontFamily: Style.font.family
   // Hover crosshair with the values under the cursor. -1 = no hover.
   property real hoverX: -1
-  property color readoutBg: Color.popups.background
-  property color readoutFg: Color.popups.text
+  property color readoutBg: (Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background)
+  property color readoutFg: (Commons.Color.popups ? Commons.Color.popups.text : Commons.Color.foreground)
 
   readonly property real peakMs: {
     var peak = 0

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "barstate.js" as BarState
 
@@ -105,7 +106,7 @@ BarWidget {
   // the wallpaper-sampled contrast colour (omarchy-bar-text-color) once the
   // bar goes transparent. Reading `foreground` here pinned this widget to
   // the theme text over a light background, where nothing was visible.
-  readonly property color okColor: bar ? bar.barForeground : Color.foreground
+  readonly property color okColor: bar ? bar.barForeground : Commons.Color.foreground
   // Warn is Tokyo Night's yellow, hardcoded: the shell's Color singleton has
   // no yellow, and a theme's own `yellow` is not a warning colour to borrow
   // (a monochrome theme maps it to a blue). On a transparent bar the shell has
@@ -126,7 +127,7 @@ BarWidget {
   // WidgetButton.activeColor reads, tuned through bar.active. The shell does
   // not adapt it on a transparent bar either: the down states carry their
   // own glyph and the outage timer.
-  readonly property color urgentColor: bar ? bar.urgent : Color.urgent
+  readonly property color urgentColor: bar ? bar.urgent : Commons.Color.urgent
   readonly property color stateColor: {
     // A sign-in page is a gate, not a fault: warn, not urgent. Names not
     // resolving is the same tone — the line works; one service on it does not.
