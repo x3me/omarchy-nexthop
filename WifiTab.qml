@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "readout.js" as Readout
 
@@ -97,7 +98,7 @@ Column {
         if (dbm === null || dbm === undefined) return tab.panel.dim
         if (dbm >= -60) return tab.panel.okTone
         if (dbm >= -70) return tab.panel.warnTone
-        return Color.urgent
+        return Commons.Color.urgent
       }
 
       Column {
@@ -355,7 +356,7 @@ Column {
               parts.push("lag " + best.local.toFixed(1) + " ms")
             var label = parts.join("  ·  ")
             Readout.draw(ctx, tab.panel.fontFamily, label, cx, width,
-                         tab.panel.fg, Color.popups.background)
+                         tab.panel.fg, Commons.Color.popups.background)
           }
         }
       }
@@ -583,7 +584,7 @@ Column {
             if (k === "kick" || k === "drop") return tab.panel.warnTone
             if (k === "rate-drop") return tab.panel.warnTone
             if (k === "associate") return tab.panel.okTone
-            return Color.accent
+            return Commons.Color.accent
           }
 
           Text {

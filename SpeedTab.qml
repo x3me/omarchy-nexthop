@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "readout.js" as Readout
 import "format.js" as Fmt
@@ -127,7 +128,7 @@ Column {
           ctx.stroke()
         }
       }
-      draw("rx", true, Color.accent)
+      draw("rx", true, Commons.Color.accent)
       draw("tx", false, tab.panel.warnTone)
 
       // Top-of-scale label so the silhouette has magnitude.
@@ -155,7 +156,7 @@ Column {
           var label = Qt.formatTime(new Date(best.t * 1000), "HH:mm:ss")
             + "  ·  \u2193 " + Fmt.rate(best.rx) + "  ·  \u2191 " + Fmt.rate(best.tx)
           Readout.draw(ctx, tab.panel.fontFamily, label, cx, width,
-                       tab.panel.fg, Color.popups.background)
+                       tab.panel.fg, Commons.Color.popups.background)
         }
       }
     }
@@ -192,7 +193,7 @@ Column {
     BigStat {
       width: parent.cell
       label: "RECEIVING"
-      tint: Color.accent
+      tint: Commons.Color.accent
       value: Fmt.rate(tab.panel.live && tab.panel.live.rates
         ? tab.panel.live.rates.rx_bps : null)
     }
@@ -282,7 +283,7 @@ Column {
               width: Math.min(Style.space(22), barSlot.width * 0.4)
               height: Math.max(2, barSlot.height *
                 (barSlot.modelData.down_mbps || 0) / tab.bestRate)
-              color: Color.accent
+              color: Commons.Color.accent
             }
             Rectangle {
               anchors.bottom: parent.bottom
@@ -448,10 +449,10 @@ Column {
       width: runText.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: runHover.hovered
-        ? Style.hoverFillFor(tab.panel.fg, Color.accent)
-        : Style.normalFillFor(tab.panel.fg, Color.accent)
+        ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
+        : Style.normalFillFor(tab.panel.fg, Commons.Color.accent)
       border.width: Style.normalBorderWidth
-      border.color: Style.normalBorderFor(tab.panel.fg, Color.accent)
+      border.color: Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
 
       Text {
         id: runText

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "pathspark.js" as Spark
 
@@ -14,8 +15,8 @@ Item {
   // The configured anchor: the far node's fallback label when no WAN
   // address has been proven yet (see middle/far node text below).
   property string anchor: ""
-  property color textColor: Color.popups.text
-  property color dimColor: Color.muted
+  property color textColor: Commons.Color.popups.text
+  property color dimColor: Commons.Color.muted
 
   // A phone sharing its data, as detected by the daemon from the gateway
   // range. `label` is what to call it — iPhone, Phone, Hotspot.
@@ -202,11 +203,11 @@ Item {
   }
 
   function legColor(ms, down) {
-    if (down) return Color.urgent
+    if (down) return Commons.Color.urgent
     if (ms === null || ms === undefined) return dimColor
     if (ms <= 15) return "#9ece6a"
     if (ms <= 50) return "#e0af68"
-    return Color.urgent
+    return Commons.Color.urgent
   }
 
   // A tunnel judged against its own usual level, not the 15 / 50 ms bands a
@@ -214,11 +215,11 @@ Item {
   // thresholds (score.tunnel_bands); until it has a usual level there is
   // nothing to be worse than, so the leg stays in the mode colour.
   function tunnelColor(ms, down) {
-    if (down) return Color.urgent
+    if (down) return Commons.Color.urgent
     if (ms === null || ms === undefined) return dimColor
     var b = vpn ? vpn.bands : null
     if (!b) return modeColor
-    if (ms >= b.red_ms) return Color.urgent
+    if (ms >= b.red_ms) return Commons.Color.urgent
     if (ms >= b.amber_ms) return "#e0af68"
     return modeColor
   }
@@ -361,7 +362,7 @@ Item {
             phase: phase,
             live: root.sparkLive,
             motion: root.motionOk,
-            downColor: Color.urgent,
+            downColor: Commons.Color.urgent,
             colorFor: leg.colorFn
           })
         }

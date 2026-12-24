@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // One of the three component scores: label, number, meter, one-line note.
@@ -9,8 +10,8 @@ Column {
   property string label: ""
   property var value: null       // 0-100 or null
   property string note: ""
-  property color textColor: Color.popups.text
-  property color dimColor: Color.muted
+  property color textColor: Commons.Color.popups.text
+  property color dimColor: Commons.Color.muted
 
   // Set when the number alone would mislead — a 24-hour reliability score
   // still reading 100 in the first minute of an outage, say. The value is
@@ -32,7 +33,7 @@ Column {
     if (value === null || value === undefined) return dimColor
     if (value >= 80) return "#9ece6a"
     if (value >= 50) return "#e0af68"
-    return Color.urgent
+    return Commons.Color.urgent
   }
 
   spacing: Style.space(5)

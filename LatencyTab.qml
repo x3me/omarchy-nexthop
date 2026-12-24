@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Latency in detail: window picker, the two-leg chart at full height, and
@@ -86,7 +87,7 @@ Column {
   readonly property color bloatTone: {
     if (bloatGrade === "A+" || bloatGrade === "A") return panel.okTone
     if (bloatGrade === "B" || bloatGrade === "C") return panel.warnTone
-    return Color.urgent
+    return Commons.Color.urgent
   }
 
   // The kernel's timing for the machine's own TCP connections, or null while
@@ -222,12 +223,12 @@ Column {
         width: pillLabel.implicitWidth + Style.space(22)
         height: Style.space(22)
         color: selected
-          ? Style.selectedFillFor(tab.panel.fg, Color.accent)
+          ? Style.selectedFillFor(tab.panel.fg, Commons.Color.accent)
           : (pillHover.hovered
-             ? Style.hoverFillFor(tab.panel.fg, Color.accent)
-             : Style.normalFillFor(tab.panel.fg, Color.accent))
+             ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
+             : Style.normalFillFor(tab.panel.fg, Commons.Color.accent))
         border.width: selected ? 0 : Style.normalBorderWidth
-        border.color: Style.normalBorderFor(tab.panel.fg, Color.accent)
+        border.color: Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
 
         Text {
           id: pillLabel
@@ -257,7 +258,7 @@ Column {
     width: parent.width
     height: Style.space(140)
     points: tab.chartPoints
-    wanColor: Color.accent
+    wanColor: Commons.Color.accent
     localColor: tab.panel.dim
     minScaleMs: 10
     showScale: true
@@ -286,7 +287,7 @@ Column {
       }
     }
 
-    LegendEntry { tint: Color.accent; label: "wan leg (router → internet)" }
+    LegendEntry { tint: Commons.Color.accent; label: "wan leg (router → internet)" }
     LegendEntry {
       tint: "#bb9af7"; label: "tunnel (router → VPN → internet)"
       visible: {

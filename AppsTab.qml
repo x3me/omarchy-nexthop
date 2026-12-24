@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "format.js" as Fmt
 
@@ -155,7 +156,7 @@ Column {
                     ? Math.min(parent.height,
                         parent.height * histSlot.sample[0] / strip.peak)
                     : 0
-                  color: Color.accent
+                  color: Commons.Color.accent
                 }
                 Rectangle {
                   anchors.bottom: rxSeg.top
