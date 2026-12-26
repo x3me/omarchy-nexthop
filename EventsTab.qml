@@ -161,7 +161,10 @@ Column {
     if (e.kind === "outage" && e.leg === "tunnel")
       return "No connection through the VPN. The router still answered, so "
         + "the tunnel or its server was silent — not evidence about your ISP."
-    return String(e.detail || e.kind || "")
+    // The agent's lifecycle sentences start in lower case ("installed
+    // 0.1.96 unattended"); a row of this list starts as a sentence.
+    var t = String(e.detail || e.kind || "")
+    return t.charAt(0).toUpperCase() + t.slice(1)
   }
 
   function duration(e) {

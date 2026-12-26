@@ -406,7 +406,10 @@ Column {
     }
     if (Agent.meteredCare(tab.panel.live))
       return "No peak test on a phone's hotspot: it would spend its mobile data."
-    var p = tab.peak
+    // The panel's own copy, not this tab's: bindings settle in their own
+    // order, and this one can run before `tab.peak` has caught up.
+    var p = tab.panel.peak
+    if (!p) return ""
     if (p.running)
       return "Measuring the " + (p.phase === "upload" ? "upload" : "download") + "…"
     if (p.asked && p.waiting_for)

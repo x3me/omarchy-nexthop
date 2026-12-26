@@ -107,7 +107,10 @@ equal(Dur(fixture.events[0]), "1m 0s", "the fixture's outage");
 const Link = new Function(
   extract("linkDuration", wifiSrc) + "\nreturn linkDuration;")();
 equal(Link({ ts: 100, ended_ts: 101, end_unseen: true }), "unknown", "link unseen");
-equal(Link({ ts: 100, ended_ts: 112, end_unseen: false }), "for 12 s", "link seen");
+equal(Link({ ts: 100, ended_ts: 112, end_unseen: false }), "for 12s", "link seen");
+equal(Link({ ts: 100, ended_ts: 183, end_unseen: false }), "for 1m 23s",
+      "link minutes, as the Events tab says them");
+equal(Link({ ts: 100, ended_ts: 3825, end_unseen: false }), "for 1h 2m", "link long");
 equal(Link({ ts: 100, ended_ts: 100 }), "", "link instant");
 
 console.log("event durations ok");

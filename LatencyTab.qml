@@ -136,8 +136,8 @@ Column {
     if (typeof u.drain_ms === "number") {
       var secs = (u.drain_ms / 1000).toFixed(1)
       parts.push(u.drain_settled
-        ? "the queue drained " + secs + " s after traffic stopped"
-        : "still above its quiet level " + secs + " s after traffic stopped")
+        ? "The queue drained " + secs + "\u00a0s after traffic stopped"
+        : "Still above its quiet level " + secs + "\u00a0s after traffic stopped")
     }
     return parts.join(". ") + "."
   }
@@ -149,10 +149,14 @@ Column {
 
   // 5m/30m paint straight from the stream's half hour; longer windows ask
   // the history.
-  readonly property bool fromRecent: window === "5m" || window === "30m"
+  function isRecent(w) { return w === "5m" || w === "30m" }
+  readonly property bool fromRecent: isRecent(window)
 
-  onWindowChanged: if (!fromRecent) panel.requestHistory(window)
-  Component.onCompleted: if (!fromRecent) panel.requestHistory(window)
+  // Asked of `window` itself, never of `fromRecent`: the handler can run
+  // before that binding has caught up, and 30M to 6H then asked nothing
+  // and drew an empty chart.
+  onWindowChanged: if (!isRecent(window)) panel.requestHistory(window)
+  Component.onCompleted: if (!isRecent(window)) panel.requestHistory(window)
 
   readonly property var chartPoints: {
     if (fromRecent) {
@@ -226,8 +230,11 @@ Column {
     fontFamily: tab.panel.fontFamily
   }
 
-  Row {
-    spacing: Style.space(16)
+  // A Flow, not a Row: with the tunnel's entry the three ran past the
+  // card's edge (a 24 h window that saw the VPN once).
+  Flow {
+    width: parent.width
+    spacing: Style.space(12)
 
     component LegendEntry: Row {
       property color tint: "white"
@@ -499,7 +506,6 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.panel.instrumentsExpanded
-    height: visible ? implicitHeight : 0
     width: parent.width
     text: "Two instruments feed the score at a time, re-ranked every five "
       + "minutes on loss and tail stability \u2014 one bad anchor cannot "
@@ -591,7 +597,6 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: !!tab.underLoad && tab.panel.underLoadExpanded
-    height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: tab.underLoadNote

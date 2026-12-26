@@ -31,12 +31,11 @@ Column {
 
   spacing: Style.space(10)
 
+  // One heading for every state: the header's own line already says which
+  // ("UPDATE HOPSENSE" twice, one under the other, was the first render).
   Text {
     textFormat: Text.PlainText
-    text: card.status === "update-agent" ? "UPDATE HOPSENSE"
-      : card.status === "update-plugin" ? "UPDATE THE PLUGIN"
-      : card.status === "not-running" ? "HOPSENSE IS NOT RUNNING"
-      : "NEXTHOP NOW RUNS ON HOPSENSE"
+    text: "NEXTHOP NOW RUNS ON HOPSENSE"
     color: card.panel.dim
     font.family: card.panel.fontFamily
     font.pixelSize: Style.font.caption

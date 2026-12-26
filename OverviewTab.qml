@@ -89,7 +89,6 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.panel.netState === "captive"
-    height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: "This network wants you to sign in. Something here is answering "
@@ -107,7 +106,6 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.panel.netState === "dns-failing"
-    height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: {
@@ -127,7 +125,6 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.panel.netState === "tunnel-down"
-    height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: {

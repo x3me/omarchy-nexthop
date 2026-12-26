@@ -24,9 +24,12 @@ Column {
     // stopped): the stored end is no measurement (#9).
     if (e.end_unseen) return "unknown"
     if (!e.ended_ts || e.ended_ts === e.ts) return ""
+    // The Events tab's words for a length, so one drop reads the same on
+    // both ("for 1 m" rounded 83 s away and read as a metre).
     var s = e.ended_ts - e.ts
-    return s < 60 ? "for " + s + " s"
-      : "for " + Math.round(s / 60) + " m"
+    if (s < 60) return "for " + s + "s"
+    if (s < 3600) return "for " + Math.floor(s / 60) + "m " + (s % 60) + "s"
+    return "for " + Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
   readonly property var linkEvents: {
@@ -484,7 +487,9 @@ Column {
         Text {
           textFormat: Text.PlainText
           text: parent.display
-          color: parent.bad ? tab.panel.warnTone : tab.panel.okTone
+          // No figure is no verdict: "--" in the good colour read as fine.
+          color: parent.display === "--" ? tab.panel.dim
+            : (parent.bad ? tab.panel.warnTone : tab.panel.okTone)
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.heading
           font.weight: Font.Bold
