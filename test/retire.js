@@ -51,6 +51,19 @@ const extraArg = start(py, ["-m", "nexthopd", "--x"], ours);  // not the exact a
 const otherModule = start(py, ["-m", "nexthopdx"], ours);     // a module that only starts alike
 const plainSleep = start("sleep", ["120"], ours);             // same folder, not python
 
+// Another user's daemon, the exact argv in our folder. Only a test run as
+// root can own a second user's process, so this one is started only then
+// (the container the deliberate breaks run in: ops note in the log); the
+// user check must leave it alone even where the kill would succeed.
+const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+let otherUser = null;
+if (asRoot) {
+  const uid = Number(process.env.RETIRE_OTHER_UID || 65534);
+  for (const d of [path.dirname(ours), ours, path.join(ours, "nexthopd")]) fs.chmodSync(d, 0o755);
+  otherUser = spawn(py, ["-m", "nexthopd"], { cwd: ours, stdio: "ignore", uid, gid: uid });
+  children.push(otherUser);
+}
+
 // A fake systemctl: `show` prints the unit in UNIT_SHOW, every call is logged.
 const fakeBin = path.join(base, "bin");
 fs.mkdirSync(fakeBin);
@@ -116,6 +129,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     equal(target.signalCode, "SIGTERM", "by SIGTERM, not SIGKILL");
     equal([alive(elsewhere), alive(extraArg), alive(otherModule), alive(plainSleep)],
           [true, true, true, true], "nothing else was touched");
+    if (otherUser) {
+      equal(named.includes(otherUser.pid) || stopped.includes(otherUser.pid), false,
+            "another user's daemon in this folder is neither stopped nor named");
+      equal(alive(otherUser), true, "and it still runs");
+    }
 
     // 2. Run again, as the service and the bar both do at every start: the
     //    daemons are gone, and a unit of ours already off is only said.
@@ -140,7 +158,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = run(unitShow({ load: "not-found" }));
     equal(r.out.some((l) => l.startsWith("unit")), false, "no unit, nothing said");
 
-    console.log("retire ok — by owner, exact argv, folder and start time; unit by folder and argv");
+    console.log("retire ok — by owner, exact argv, folder and start time; unit by folder and argv"
+      + (otherUser ? "; another user's daemon left alone" : " (the other-user case runs as root only)"));
   } finally {
     for (const c of children) if (alive(c)) c.kill("SIGKILL");
     fs.rmSync(base, { recursive: true, force: true });
