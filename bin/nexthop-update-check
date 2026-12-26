@@ -1,0 +1,78 @@
+#!/bin/sh
+# Is a newer Nexthop published? Notify, never install: usage
+# `nexthop-update-check <plugin folder>`, which prints one word:
+#
+#   current   the checkout is at origin's HEAD
+#   behind    origin is ahead of it: an update (the panel shows a mark)
+#   ahead     it is ahead of origin: a developer's checkout
+#   diverged  neither contains the other
+#   unknown   it could not tell (offline, no git, not a checkout, a junk
+#             answer), and says so rather than guessing
+#
+# Omarchy checks itself for updates but nothing checks plugins, so a user
+# can sit on an old Nexthop indefinitely. This answers the one question and
+# changes nothing: updating stays `omarchy plugin update`, which shows the
+# diff and asks. Ported from 0.2.74's nexthopd/update.py, rule for rule:
+#
+# - `git ls-remote` asks origin for its HEAD without writing a byte into the
+#   checkout: no fetch, no objects, no refs.
+# - Behind rather than merely different is decided from objects already
+#   held, both ways, because `omarchy plugin update` fetches before it shows
+#   its diff: a user who looked and said "not now" already holds origin's
+#   commit while still being behind it.
+# - Egress is to the repository the user installed from and nowhere else,
+#   once a day, carrying nothing about them; the `updateCheck` setting turns
+#   it off (the panel does not run this then).
+# - The one value from the network, origin's commit id, becomes an argument
+#   to git, so it is refused unless it is exactly 40 lowercase hex digits.
+# - Fixed argv; no credential helper, askpass program or terminal prompt
+#   may run (a private or moved remote is "unknown", never a keyring prompt
+#   once a day); ssh in batch mode; stdin closed; 20 s at most a call; at
+#   most 64 KiB of ls-remote read.
+# - GIT_CEILING_DIRECTORIES stops git walking up out of the plugin folder,
+#   so a copy-install with no .git of its own inside a home that is itself
+#   a checkout (dotfiles) answers "unknown", never someone else's remote.
+
+set -u
+
+[ $# -eq 1 ] || { echo "usage: nexthop-update-check <plugin folder>" >&2; exit 2; }
+repo=$(cd "$1" 2>/dev/null && pwd -P) || { echo unknown; exit 0; }
+command -v git >/dev/null 2>&1 || { echo unknown; exit 0; }
+
+GIT_TERMINAL_PROMPT=0
+GIT_CEILING_DIRECTORIES=$(dirname "$repo")
+GIT_SSH_COMMAND="ssh -oBatchMode=yes"
+export GIT_TERMINAL_PROMPT GIT_CEILING_DIRECTORIES GIT_SSH_COMMAND
+unset GIT_ASKPASS SSH_ASKPASS 2>/dev/null || true
+
+if command -v timeout >/dev/null 2>&1; then bound="timeout 20"; else bound=""; fi
+
+g() {
+  # shellcheck disable=SC2086
+  $bound git -C "$repo" -c credential.helper= -c core.askPass= "$@" \
+    </dev/null 2>/dev/null
+}
+
+is_sha() {
+  case $1 in
+    *[!0-9a-f]*|'') return 1 ;;
+  esac
+  [ ${#1} -eq 40 ]
+}
+
+local_head=$(g rev-parse HEAD | head -c 64)
+is_sha "$local_head" || { echo unknown; exit 0; }
+
+remote=$(g ls-remote origin HEAD | head -c 65536 | head -n 1 | cut -f 1)
+is_sha "$remote" || { echo unknown; exit 0; }
+
+if [ "$local_head" = "$remote" ]; then echo current; exit 0; fi
+
+# Only objects already held are consulted from here on; nothing is fetched.
+if ! g cat-file -e "$remote^{commit}" >/dev/null; then
+  # Origin's commit is newer than anything this checkout knows about.
+  echo behind; exit 0
+fi
+if g merge-base --is-ancestor "$local_head" "$remote"; then echo behind; exit 0; fi
+if g merge-base --is-ancestor "$remote" "$local_head"; then echo ahead; exit 0; fi
+echo diverged
