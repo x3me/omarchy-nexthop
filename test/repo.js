@@ -40,6 +40,9 @@ for (const k of ["barWidget", "service"]) {
 }
 
 // ---- the tree ----------------------------------------------------------------
+// What is published: the tracked files where this is a checkout (a working
+// folder may hold ignored leftovers, such as 0.2's nexthopd/__pycache__
+// after an update, which no one ships), else every file under the folder.
 function walk(dir, out) {
   for (const f of fs.readdirSync(dir)) {
     if (f === ".git" || f === "notes" || f === "node_modules") continue;
@@ -51,10 +54,22 @@ function walk(dir, out) {
   }
   return out;
 }
-const files = walk(REPO, []);
+function trackedFiles() {
+  const r = require("child_process").spawnSync("git", ["-C", REPO, "ls-files", "-s", "-z"],
+                                               { encoding: "utf8" });
+  if (r.status !== 0 || !r.stdout) return null;
+  const out = [];
+  for (const entry of r.stdout.split("\0").filter(Boolean)) {
+    const [meta, rel] = entry.split("\t");
+    if (meta.startsWith("120000")) problems.push(`tree: ${rel} is a symlink`);
+    else if (fs.existsSync(path.join(REPO, rel))) out.push(path.join(REPO, rel));
+  }
+  return out;
+}
+const files = trackedFiles() || walk(REPO, []);
 const tracked = files.filter((p) => {
   const rel = path.relative(REPO, p);
-  // The maintainer's notebook and the design sketches are not shipped.
+  // The design sketches are not part of the plugin that runs.
   return !rel.startsWith("design/") && rel !== "CLAUDE.local.md";
 });
 
