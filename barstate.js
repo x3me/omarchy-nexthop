@@ -6,18 +6,38 @@
 // glyphs of their own, the header would have disagreed on "degraded" too. One
 // copy, the lesson readout.js and format.js already taught this plugin.
 //
+// The state words are agent.js `netState`'s: HopSense's own states, plus the
+// few the plugin derives (degraded, dns-failing, part-unreachable, blocked)
+// and `no-agent` when there is no reading. HopSense's `state` is open, so a
+// later agent may send one this file does not know: it gets a question mark,
+// the warn colour and the agent's own verdict in words.
+//
 // Deliberately plain JS with no Qt calls, so it needs no QML context and
 // test/barstate.js can run it in node.
 
-/** The glyph for a daemon state and index. Fault states name themselves;
+var KNOWN = ["no-agent", "online", "degraded", "captive", "dns-failing",
+             "part-unreachable", "blocked", "paused", "no-route",
+             "local-down", "wan-down", "tunnel-down"];
+
+/** Does this plugin have words and a glyph of its own for the state? */
+function knownState(state) {
+    return KNOWN.indexOf(state) >= 0;
+}
+
+/** The glyph for a state and index. Fault states name themselves;
  *  otherwise the index band does, so no state is told by colour alone. */
 function stateGlyph(state, index) {
     if (state === "captive") return "󰦝"          // nf-md-shield_lock: a gate
     if (state === "dns-failing") return "󰇖"      // nf-md-dns
     if (state === "local-down") return "󱚵"       // nf-md-wifi_alert
-    if (state === "wan-down" || state === "tunnel-down")
+    if (state === "wan-down" || state === "tunnel-down" || state === "no-route")
         return "󰲛"                               // nf-md-network_off
+    if (state === "part-unreachable") return "󰪎" // nf-md-web_off
+    if (state === "blocked") return "󰻌"          // nf-md-shield_alert
+    if (state === "paused") return "󰏤"           // nf-md-pause
     if (state === "degraded") return "󰾅"         // nf-md-speedometer_medium
+    if (typeof state === "string" && state !== "" && !knownState(state))
+        return "󰛵"                               // nf-md-help_network
     if (index === null || index === undefined || index >= 80)
         return "󰓅"                               // nf-md-speedometer
     if (index >= 50) return "󰾅"                  // nf-md-speedometer_medium

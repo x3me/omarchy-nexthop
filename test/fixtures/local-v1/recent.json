@@ -1,0 +1,53 @@
+{
+  "absent": null,
+  "bucket_s": 5.0,
+  "points": [
+    {
+      "beyond_ms": 4.3,
+      "down_bytes_per_s": 1250000.0,
+      "internet_loss_pct": 0.0,
+      "internet_ms": 9.4,
+      "isp_ms": 3.0,
+      "local_loss_pct": 0.0,
+      "local_ms": 2.1,
+      "loss_pct": 0.0,
+      "signal_dbm": -57,
+      "t": 1791215760.0,
+      "up_bytes_per_s": 62500.0,
+      "vpn": false,
+      "wan_ms": 7.3
+    },
+    {
+      "beyond_ms": null,
+      "down_bytes_per_s": null,
+      "internet_loss_pct": 100.0,
+      "internet_ms": null,
+      "isp_ms": null,
+      "local_loss_pct": 0.0,
+      "local_ms": 2.3,
+      "loss_pct": 50.0,
+      "signal_dbm": null,
+      "t": 1791215765.0,
+      "up_bytes_per_s": null,
+      "vpn": true,
+      "wan_ms": null
+    },
+    {
+      "beyond_ms": null,
+      "down_bytes_per_s": null,
+      "internet_loss_pct": null,
+      "internet_ms": null,
+      "isp_ms": null,
+      "local_loss_pct": null,
+      "local_ms": null,
+      "loss_pct": null,
+      "signal_dbm": null,
+      "t": 1791215770.0,
+      "up_bytes_per_s": null,
+      "vpn": false,
+      "wan_ms": null
+    }
+  ],
+  "t": 1791215774.0,
+  "v": 1
+}

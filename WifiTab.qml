@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "readout.js" as Readout
+import "agent.js" as Agent
 
 // The local leg in detail: signal on a labelled scale, link facts, and the
 // airtime counters that explain "signal looks fine but Wi-Fi feels slow".
@@ -13,15 +14,15 @@ Column {
 
   required property var panel
 
-  Component.onCompleted: panel.requestEvents("7d")
+  Component.onCompleted: panel.requestEvents()
 
   // How long a link event lasted, as the row's right-hand column says it.
   // Named so test/events_fold.js can run it: an inline binding is reached by
   // nothing but the eye.
   function linkDuration(e) {
-    // Closed by the next daemon because the one watching it stopped first:
-    // the stored end is a placeholder second, not a measured one (#9).
-    if (e.end_unknown) return "unknown"
+    // Closed without its end being seen (the computer slept, the agent
+    // stopped): the stored end is no measurement (#9).
+    if (e.end_unseen) return "unknown"
     if (!e.ended_ts || e.ended_ts === e.ts) return ""
     var s = e.ended_ts - e.ts
     return s < 60 ? "for " + s + " s"
@@ -31,31 +32,35 @@ Column {
   readonly property var linkEvents: {
     var all = panel.eventsData && panel.eventsData.events
       ? panel.eventsData.events : []
-    var kinds = {"roam": 1, "kick": 1, "drop": 1, "associate": 1,
-                 "rate-drop": 1, "channel-change": 1}
+    var kinds = {"roam": 1, "kick": 1, "drop": 1, "associate": 1, "disassociate": 1,
+                 "rate-drop": 1, "channel-change": 1, "band-change": 1}
     var cut = Date.now() / 1000 - 86400
     var out = []
-    for (var i = 0; i < all.length && out.length < 6; i++)
-      if (kinds[all[i].kind] && all[i].ts >= cut) out.push(all[i])
+    // Newest first: the agent lists a window's events oldest first.
+    for (var i = all.length - 1; i >= 0 && out.length < 6; i--)
+      if (kinds[Agent.linkKind(all[i])] && all[i].ts >= cut) out.push(all[i])
     return out
   }
 
   // Every change of access point inside the chart window, with who ended
-  // the previous association: a roam was this machine's choice, a kick the
-  // access point's, a drop a link that fell over.
+  // the previous association, as the agent's `kicks` module heard it: a
+  // roam was this machine's choice, a kick the access point's, a drop a
+  // link that fell over (agent.js `linkKind`).
   readonly property var roamMarks: {
     var all = panel.eventsData && panel.eventsData.events
       ? panel.eventsData.events : []
     var kinds = {"roam": 1, "kick": 1, "drop": 1}
     var cut = Date.now() / 1000 - 1800
     var out = []
-    for (var i = 0; i < all.length; i++)
-      if (kinds[all[i].kind] && all[i].ts >= cut)
-        out.push({ts: all[i].ts, kind: all[i].kind})
+    for (var i = 0; i < all.length; i++) {
+      var k = Agent.linkKind(all[i])
+      if (kinds[k] && all[i].ts >= cut) out.push({ts: all[i].ts, kind: k})
+    }
     return out
   }
 
   readonly property var link: panel.live ? panel.live.link : null
+  readonly property var route: panel.live ? panel.live.route : null
   readonly property var station: link ? link.station : null
   readonly property bool isWifi: link && link.kind === "wifi"
 
@@ -288,7 +293,7 @@ Column {
 
         // Signal on the fixed -90..-30 dBm scale, as a filled band.
         var ok = tab.panel.okTone
-        var sigRuns = runs("sig", function(v) {
+        var sigRuns = runs("signal_dbm", function(v) {
           var f = Math.max(0, Math.min(1, (v + 90) / 60))
           return bottom - (bottom - 3) * f
         })
@@ -314,11 +319,11 @@ Column {
         // Local lag on its own scale, a thin dim line.
         var lagPeak = 8
         for (var i = 0; i < p.length; i++) {
-          if (p[i].local !== null && p[i].local !== undefined)
-            lagPeak = Math.max(lagPeak, p[i].local)
+          if (typeof p[i].local_ms === "number")
+            lagPeak = Math.max(lagPeak, p[i].local_ms)
         }
         lagPeak *= 1.15
-        var lagRuns = runs("local", function(v) {
+        var lagRuns = runs("local_ms", function(v) {
           return bottom - (bottom - 3) * Math.min(1, v / lagPeak)
         })
         ctx.strokeStyle = tab.panel.dim
@@ -350,10 +355,10 @@ Column {
             ctx.lineTo(cx + 0.5, height)
             ctx.stroke()
             var parts = [Qt.formatTime(new Date(best.t * 1000), "HH:mm:ss")]
-            parts.push(best.sig !== null && best.sig !== undefined
-              ? best.sig + " dBm" : "no signal data")
-            if (best.local !== null && best.local !== undefined)
-              parts.push("lag " + best.local.toFixed(1) + " ms")
+            parts.push(typeof best.signal_dbm === "number"
+              ? best.signal_dbm + " dBm" : "no signal data")
+            if (typeof best.local_ms === "number")
+              parts.push("lag " + best.local_ms.toFixed(1) + " ms")
             var label = parts.join("  ·  ")
             Readout.draw(ctx, tab.panel.fontFamily, label, cx, width,
                          tab.panel.fg, Commons.Color.popups.background)
@@ -428,26 +433,29 @@ Column {
         }
       }
 
+      // The band and channel from the link's centre frequency, as `iw`
+      // prints them beside it (agent.js). No BSSID: the agent never hands
+      // a reader the access point's address, only the person's name for it.
       KvRow { width: parent.cell; k: "Band"
-        v: tab.link && tab.link.band ? tab.link.band : "--" }
+        v: Agent.bandLabel(tab.link ? tab.link.band_mhz : null) || "--" }
       KvRow { width: parent.cell; k: "Channel"
-        v: tab.link && tab.link.channel
-          ? tab.link.channel + (tab.link.width_mhz ? " · " + tab.link.width_mhz + " MHz" : "")
-          : "--" }
+        v: {
+          var ch = Agent.channelOf(tab.link ? tab.link.band_mhz : null)
+          if (ch === null) return "--"
+          return ch + (tab.link.width_mhz ? " · " + tab.link.width_mhz + " MHz" : "")
+        } }
       KvRow { width: parent.cell; k: "Tx rate"
-        v: tab.link && tab.link.tx_mbps ? tab.link.tx_mbps + " Mbps" : "--" }
+        v: tab.link && tab.link.tx_rate_mbps ? tab.link.tx_rate_mbps + " Mbps" : "--" }
       KvRow { width: parent.cell; k: "Rx rate"
-        v: tab.link && tab.link.rx_mbps ? tab.link.rx_mbps + " Mbps" : "--" }
+        v: tab.link && tab.link.rx_rate_mbps ? tab.link.rx_rate_mbps + " Mbps" : "--" }
       KvRow { width: parent.cell; k: "Standard"
         v: tab.link && tab.link.standard ? tab.link.standard : "--" }
       KvRow { width: parent.cell; k: "Interface"
-        v: tab.link && tab.link.iface ? tab.link.iface : "--" }
+        v: tab.route && tab.route.iface ? tab.route.iface : "--" }
       KvRow { width: parent.cell; k: "Access point"
         v: tab.link && tab.link.ap_name ? tab.link.ap_name : "Unknown" }
-      KvRow { width: parent.cell; k: "BSSID"
-        v: tab.link && tab.link.bssid ? tab.link.bssid : "--" }
       KvRow { width: parent.cell; k: "Gateway"
-        v: tab.link && tab.link.gateway ? tab.link.gateway : "--" }
+        v: tab.route && tab.route.gateway ? tab.route.gateway : "--" }
     }
 
     PanelSeparator { width: parent.width }
@@ -501,35 +509,38 @@ Column {
         }
       }
 
+      // The retry share is the agent's, over the last minute's sends; a
+      // driver that keeps no retry count gives none, whose zero is not a
+      // count, so then the cumulative retries are not shown either.
+      readonly property var retryPct: tab.link ? tab.link.retry_pct : null
       AirStat {
         width: parent.cell
         label: "TX RETRIES"
-        display: tab.station && tab.station.retry_pct !== undefined
-          ? tab.station.retry_pct.toFixed(1) + " %"
-          : (tab.station && tab.station.tx_retries !== undefined
+        display: typeof parent.retryPct === "number"
+          ? parent.retryPct.toFixed(1) + " %"
+          : (tab.station && typeof tab.station.tx_retries === "number"
              ? String(tab.station.tx_retries) : "--")
         // 10% retries fills the meter; past ~5% the air is genuinely busy.
-        frac: tab.station && tab.station.retry_pct !== undefined
-          ? tab.station.retry_pct / 10 : 0
-        bad: tab.station && tab.station.retry_pct > 5
+        frac: typeof parent.retryPct === "number" ? parent.retryPct / 10 : 0
+        bad: typeof parent.retryPct === "number" && parent.retryPct > 5
       }
       AirStat {
         width: parent.cell
         label: "TX FAILED"
-        display: tab.station && tab.station.tx_failed !== undefined
+        display: tab.station && typeof tab.station.tx_failed === "number"
           ? String(tab.station.tx_failed) : "--"
-        frac: tab.station && tab.station.tx_failed !== undefined
+        frac: tab.station && typeof tab.station.tx_failed === "number"
           ? tab.station.tx_failed / 50 : 0
-        bad: tab.station && tab.station.tx_failed > 10
+        bad: !!tab.station && tab.station.tx_failed > 10
       }
       AirStat {
         width: parent.cell
         label: "BEACON LOSS"
-        display: tab.station && tab.station.beacon_loss !== undefined
+        display: tab.station && typeof tab.station.beacon_loss === "number"
           ? String(tab.station.beacon_loss) : "--"
-        frac: tab.station && tab.station.beacon_loss !== undefined
+        frac: tab.station && typeof tab.station.beacon_loss === "number"
           ? tab.station.beacon_loss / 10 : 0
-        bad: tab.station && tab.station.beacon_loss > 0
+        bad: !!tab.station && tab.station.beacon_loss > 0
       }
     }
 
@@ -579,9 +590,9 @@ Column {
           spacing: Style.space(10)
 
           readonly property color tone: {
-            var k = linkRow.modelData.kind
+            var k = Agent.linkKind(linkRow.modelData)
             if (k === "roam") return "#bb9af7"
-            if (k === "kick" || k === "drop") return tab.panel.warnTone
+            if (k === "kick" || k === "drop" || k === "disassociate") return tab.panel.warnTone
             if (k === "rate-drop") return tab.panel.warnTone
             if (k === "associate") return tab.panel.okTone
             return Commons.Color.accent

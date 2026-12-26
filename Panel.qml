@@ -7,14 +7,16 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "barstate.js" as BarState
+import "agent.js" as Agent
 
 // The Nexthop panel: header verdict, seven tabs, one alive at a time.
 //
-// All data arrives through files the daemon writes, but never through a
-// file handle the shell holds: `nexthop stream` reads live.json (the
-// always-current numbers), apps.json and recent.json (the default graphs)
-// and feeds them here as lines, and `nexthop query` runs on demand when a
-// tab asks for a longer window. The panel never probes anything itself.
+// Every figure comes from HopSense's agent, through its local read
+// interface (local-v1): the bar entry that creates this panel owns the one
+// `hopsense-agent stream` reader, and short commands of the agent (`query`,
+// `events`, `tests`, `modules`, `settings`, `peak`, `report`) run when a
+// tab asks for history or the person acts. The panel never probes anything
+// and never opens a file of the agent's itself.
 Panel {
   id: root
   moduleName: "io.github.x3me.nexthop"
@@ -31,13 +33,14 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color okTone: "#9ece6a"
   readonly property color warnTone: "#e0af68"
+  readonly property color modeTone: "#bb9af7"
 
-  // Right-now congestion, from score.pressure: the fast channel the index
-  // cannot be. Empty unless it is worth saying.
+  // Right-now congestion, the agent's `lag.pressure`: the fast channel the
+  // index cannot be. Empty unless it is worth saying.
   readonly property string pressureSuffix: {
-    var p = live && live.pressure ? live.pressure : null
+    var p = live && live.lag && live.lag.pressure ? live.lag.pressure : null
     if (!p || !p.state || p.state === "clear") return ""
-    return " \u00b7 " + p.state.toUpperCase()
+    return " \u00b7 " + String(p.state).toUpperCase()
   }
 
   // Disclosure state for the panel's optional detail blocks. Lives here, not
@@ -46,18 +49,31 @@ Panel {
   property bool instrumentsExpanded: false
   property bool wanDetailOpen: false
   property bool underLoadExpanded: false
+  // The Latency tab's window, here so the bar knows whether it draws from
+  // the half hour (and the stream must carry it) or from the history.
+  property string latencyWindow: "30m"
 
-  // A newer version is published. The daemon only ever reports this; the
-  // panel only ever mentions it. Updating stays with `omarchy plugin update`,
-  // which shows the diff and asks.
-  readonly property bool updateAvailable:
-    !!(live && live.update && live.update.available)
+  // A newer Nexthop is published (the plugin's own daily check, which only
+  // ever reports), or a newer HopSense agent is (the agent's own). Updating
+  // stays with `omarchy plugin update`, which shows the diff and asks, and
+  // with HopSense's own updater.
+  readonly property bool pluginUpdateAvailable:
+    !!(hostWidget && hostWidget.pluginUpdate === "behind")
+  readonly property bool agentUpdateAvailable:
+    !!(agentReady && live.update && live.update.available === true)
+  readonly property bool updateAvailable: pluginUpdateAvailable || agentUpdateAvailable
 
   function updateTip() {
-    return "A newer version of Nexthop is published.\n\n"
-      + "omarchy plugin update io.github.x3me.nexthop\n\n"
-      + "That shows you what changed before applying it. "
-      + "These checks can be turned off in the panel's Setup tab (the cog)."
+    var parts = []
+    if (pluginUpdateAvailable)
+      parts.push("A newer version of Nexthop is published.\n\n"
+        + "omarchy plugin update io.github.x3me.nexthop\n\n"
+        + "That shows you what changed before applying it. "
+        + "These checks can be turned off in the panel's Setup tab (the cog).")
+    if (agentUpdateAvailable)
+      parts.push("HopSense " + (live.update.latest || "") + " is available.\n\n"
+        + "hopsense-agent update")
+    return parts.join("\n\n")
   }
 
   function bandColor(idx) {
@@ -67,179 +83,342 @@ Panel {
     return Commons.Color.urgent
   }
 
-  // ---- state files ---------------------------------------------------------
+  // ---- where things are ----------------------------------------------------
+  // Nexthop's own history from before 0.3.0. Left where it is; the panel
+  // only asks whether the folder is there, for the switch-over note.
   readonly property string stateDir: {
     var base = Quickshell.env("XDG_STATE_HOME")
     if (!base || base.length === 0) base = Quickshell.env("HOME") + "/.local/state"
     return base + "/nexthop"
   }
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  function tildePath(p) {
+    var h = root.homeDir
+    return h && p.indexOf(h + "/") === 0 ? "~" + p.slice(h.length) : p
+  }
   // A URL, not a path: percent-encoded, so decode before it is used as a
-  // filesystem path or a space in the way becomes %20 and cd fails — the
-  // same form BarWidget and Service already use.
+  // filesystem path — the same form BarWidget and Service use.
   readonly property string pluginDir:
     decodeURIComponent(Qt.resolvedUrl(".").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
+  function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent"].concat(args) }
 
-  // The panel opens no file of its own. The bar widget that creates it
-  // owns the single `nexthop stream` reader — a bounded, non-blocking,
-  // no-follow, regular-file-only read out in a small helper — and the
-  // panel binds to what it already parsed.
+  // ---- the agent's reading, through the bar entry ------------------------------
   readonly property var live: hostWidget ? hostWidget.live : null
   readonly property var recent: hostWidget ? hostWidget.recent : null
   readonly property var appsData: hostWidget ? hostWidget.appsData : null
-  // The bar widget keeps the clock; a snapshot it calls stale is history,
+  readonly property string agentStatus: hostWidget ? hostWidget.agentStatus : ""
+  readonly property bool agentReady: agentStatus === "ok" && live !== null
+  readonly property string agentVersion: agentReady ? String(live.agent_version || "") : ""
+  // The bar entry keeps the clock; a reading it calls stale is history,
   // not a verdict, and the header must not present it as one. The tabs
   // keep drawing it — history is what they show anyway.
   readonly property bool stale: hostWidget ? hostWidget.stale === true : false
   readonly property int staleForS: hostWidget ? hostWidget.staleForS : 0
+  readonly property string netState: hostWidget ? hostWidget.netState : "no-agent"
 
-  // recent.json points, trimmed to the slots that actually have data.
-  readonly property var recentPoints: {
-    if (!recent || !recent.points) return []
-    var pts = recent.points
-    var first = -1
-    for (var i = 0; i < pts.length; i++) {
-      if (pts[i].total !== null) { first = i; break }
+  readonly property var recentPoints: Agent.recentPoints(recent)
+
+  // ---- what the stream should carry ------------------------------------------
+  readonly property var tabNames: ["Overview", "Latency", "Speed", "Wi-Fi",
+                                   "Apps", "Events", "Setup"]
+  property int currentTab: 0
+  readonly property string currentTabName: tabNames[currentTab]
+  // Every chart that draws the half hour: the Overview's path and its chart,
+  // the Latency tab's two short windows, Speed's live throughput, Wi-Fi's
+  // signal. Nothing while the panel is closed.
+  readonly property bool wantsRecent: opened && agentReady
+    && (currentTabName === "Overview" || currentTabName === "Speed"
+        || currentTabName === "Wi-Fi"
+        || (currentTabName === "Latency"
+            && (latencyWindow === "5m" || latencyWindow === "30m")))
+  readonly property bool wantsApps: opened && agentReady && currentTabName === "Apps"
+
+  // ---- the plugin's own settings ---------------------------------------------
+  // On the bar entry in ~/.config/omarchy/shell.json, written through the
+  // host: the shell REPLACES the entry with what it is handed, so every key
+  // is copied off `settings` and one replaced. Writes made this session ride
+  // on top until the shell hands the entry back, so two in a row do not
+  // undo each other.
+  readonly property bool canWrite: !!(bar && bar.shell
+    && typeof bar.shell.updateEntryInline === "function")
+  property var settingsOverlay: ({})
+  // An overlaid key the shell has handed back with the same value is done;
+  // one it has not (an older shell that cannot write) stays for the session.
+  onSettingsChanged: {
+    var next = {}, kept = false
+    for (var k in settingsOverlay) {
+      if (settings && settings[k] === settingsOverlay[k]) continue
+      next[k] = settingsOverlay[k]
+      kept = true
     }
-    return first < 0 ? [] : pts.slice(first)
+    settingsOverlay = kept ? next : ({})
   }
 
-  // ---- daemon config -------------------------------------------------------
-  // Settings live in shell.json; the daemon can't read that, so mirror the
-  // keys it cares about into its config file whenever they change.
-  onSettingsChanged: writeDaemonConfig()
-  Component.onCompleted: writeDaemonConfig()
-
-  function writeDaemonConfig() {
-    var cfg = {
-      internetAnchor: setting("internetAnchor", "1.1.1.1"),
-      probeIntervalMs: setting("probeIntervalMs", 500),
-      contentSpeed: setting("contentSpeed", true),
-      contentSpeedIntervalMin: setting("contentSpeedIntervalMin", 60),
-      peakEngine: setting("peakEngine", "Auto"),
-      planDownMbps: setting("planDownMbps", 0),
-      planUpMbps: setting("planUpMbps", 0),
-      notifyOutage: setting("notifyOutage", true),
-      updateCheck: setting("updateCheck", true),
-      meteredCare: setting("meteredCare", true),
-      historyDays: setting("historyDays", 7),
-      throughputWindowS: setting("throughputWindowS", 3),
-    }
-    // Written atomically via mkstemp + rename — the same discipline the
-    // daemon's own writers use. A shell redirection here would be a
-    // truncating, symlink-following write at a predictable path: exactly
-    // the class the security review flagged on the lock file.
-    configWriter.command = ["python3", "-c",
-      "import os, sys, tempfile\n" +
-      "d = sys.argv[2]\n" +
-      "os.makedirs(d, mode=0o700, exist_ok=True)\n" +
-      "fd, tmp = tempfile.mkstemp(dir=d)\n" +
-      "try:\n" +
-      "    os.write(fd, sys.argv[1].encode())\n" +
-      "    os.close(fd)\n" +
-      "    os.replace(tmp, os.path.join(d, 'config.json'))\n" +
-      "except BaseException:\n" +
-      "    os.unlink(tmp)\n" +
-      "    raise\n",
-      JSON.stringify(cfg), stateDir]
-    configWriter.running = true
+  function settingOf(key, fallback) {
+    if (Object.prototype.hasOwnProperty.call(root.settingsOverlay, key))
+      return root.settingsOverlay[key]
+    return root.setting(key, fallback)
   }
 
-  Process { id: configWriter }
+  function writeSetting(key, value) {
+    var next = {}
+    for (var o in root.settingsOverlay) next[o] = root.settingsOverlay[o]
+    next[key] = value
+    root.settingsOverlay = next
+    if (!root.canWrite) return
+    var s = root.settings
+    // Writing from an absent settings object would hand back {id, key} and
+    // drop every other setting the person has. Better nothing than that.
+    if (!s || typeof s !== "object") return
+    var id = "io.github.x3me.nexthop"
+    var entry = { "id": id }
+    for (var k in s) if (k !== "id") entry[k] = s[k]
+    for (var n in next) entry[n] = next[n]
+    root.bar.shell.updateEntryInline(id, entry)
+  }
 
-  // ---- history queries -----------------------------------------------------
-  // Tabs ask for a window; results land in `history` tagged by the request.
+  // ---- reading the history ---------------------------------------------------------
+  // One process per kind of read, so a slow week does not hold up the
+  // checks list; a read asked for while its last is still running is run
+  // again once it ends, with the newest arguments.
+  // Each hands its output on as text, parsed where it is kept: a parsed
+  // document passed through a signal comes out with its lists as QML
+  // sequences, not arrays.
+  component AgentRead: Process {
+    id: rd
+    property var pendingArgs: null
+    signal answered(string text)
+    function ask(args) {
+      if (rd.running) { rd.pendingArgs = args; return }
+      rd.command = root.agentCommand(args)
+      rd.running = true
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: rd.answered(text)
+    }
+    onExited: {
+      if (rd.pendingArgs === null) return
+      var a = rd.pendingArgs
+      rd.pendingArgs = null
+      Qt.callLater(function () { rd.ask(a) })
+    }
+  }
+
+  // Latency: longer windows. The document says the window it answers, so a
+  // late answer for a window no longer shown is told apart.
   property var history: null
   property string historyWindow: ""
   property bool historyLoading: false
+  readonly property var windowSeconds: ({ "6h": 21600, "24h": 86400, "7d": 604800 })
 
   function requestHistory(window) {
-    historyWindow = window
-    historyLoading = true
-    historyProc.command = ["sh", "-c",
-      "cd \"$1\" && exec python3 -m nexthopd.cli query --window \"$2\"",
-      "sh", pluginDir, window]
-    historyProc.running = true
+    if (!root.windowSeconds[window]) return
+    root.historyLoading = true
+    historyRead.ask(["query", "--v", "1", "--window", window,
+                     "--resolution", window === "7d" ? "hour" : "minute"])
   }
-
-  Process {
-    id: historyProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        root.historyLoading = false
-        try { root.history = JSON.parse(text) } catch (e) { root.history = null }
+  AgentRead {
+    id: historyRead
+    onAnswered: function (text) {
+      var d = Agent.parseDoc(text)
+      root.historyLoading = false
+      if (!d) return
+      var span = (d.to || 0) - (d.from || 0)
+      for (var w in root.windowSeconds) {
+        if (Math.abs(root.windowSeconds[w] - span) < 120) {
+          root.history = d
+          root.historyWindow = w
+          return
+        }
       }
     }
   }
 
   property var testsData: null
-  function requestTests() {
-    testsProc.command = ["sh", "-c",
-      "cd \"$1\" && exec python3 -m nexthopd.cli tests --limit 24",
-      "sh", pluginDir]
-    testsProc.running = true
-  }
-  Process {
-    id: testsProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: { try { root.testsData = JSON.parse(text) } catch (e) {} }
-    }
+  function requestTests() { testsRead.ask(["tests", "--v", "1", "--limit", "24"]) }
+  AgentRead {
+    id: testsRead
+    onAnswered: function (text) { var d = Agent.parseDoc(text); if (d) root.testsData = d }
   }
 
   property var eventsData: null
-  function requestEvents(window) {
-    eventsProc.command = ["sh", "-c",
-      "cd \"$1\" && exec python3 -m nexthopd.cli events --window \"$2\"",
-      "sh", pluginDir, window || "7d"]
-    eventsProc.running = true
+  function requestEvents() { eventsRead.ask(["events", "--v", "1", "--window", "24h"]) }
+  AgentRead {
+    id: eventsRead
+    onAnswered: function (text) { var d = Agent.parseDoc(text); if (d) root.eventsData = d }
   }
+
+  // The measurement modules and the person's choice for each.
+  property var modulesData: null
+  function requestModules() { modulesRead.ask(["modules", "list", "--json", "--v", "1"]) }
+  AgentRead {
+    id: modulesRead
+    onAnswered: function (text) {
+      var d = Agent.parseDoc(text)
+      if (!d) return
+      root.modulesData = d
+      root.maybeDefaults()
+    }
+  }
+
+  // ---- telling the agent ---------------------------------------------------------
+  // Writes (a module switched, a setting, a peak test pressed) go one at a
+  // time, in the order they were made.
+  property var writeQueue: []
+  property var writeThen: null
+  property bool writing: false
   Process {
-    id: eventsProc
+    id: writeProc
+    onExited: function (code, status) {
+      var then = root.writeThen
+      root.writeThen = null
+      root.writing = false
+      if (typeof then === "function") then(code)
+      Qt.callLater(root.nextWrite)
+    }
+  }
+  function agentWrite(args, then) {
+    root.writeQueue = root.writeQueue.concat([{ args: args, then: then || null }])
+    root.nextWrite()
+  }
+  function nextWrite() {
+    if (root.writing || writeProc.running || root.writeQueue.length === 0) return
+    var w = root.writeQueue[0]
+    root.writeQueue = root.writeQueue.slice(1)
+    root.writeThen = w.then
+    root.writing = true
+    writeProc.command = root.agentCommand(w.args)
+    writeProc.running = true
+  }
+
+  function setModule(name, on) {
+    var args = on ? ["modules", "on", name, "--yes"] : ["modules", "off", name]
+    root.agentWrite(args, function () { root.requestModules() })
+  }
+  function setAgentSetting(key, value) {
+    root.agentWrite(["settings", "set", key, String(value)])
+  }
+
+  // ---- the plugin's defaults ------------------------------------------------------
+  //
+  // Under this plugin, the four modules Nexthop's own engine had (apps,
+  // socket timing, the peak test, Wi-Fi drop reasons) start on: `modules
+  // defaults nexthop` writes an `on` in Nexthop's name for each that nobody
+  // has chosen yet. Safe to run at any time: the agent never writes it over
+  // a choice, and a person's `off` outranks it everywhere, so a module
+  // someone turned off stays off through every update and reinstall
+  // (design/modules.md). Run once per agent version, remembered on the bar
+  // entry, and whenever the agent says one of the four has no choice yet
+  // (agent.js `defaultsDue`).
+  property string defaultsRanFor: ""
+  function maybeDefaults() {
+    if (!root.agentReady || !root.modulesData) return
+    var v = root.agentVersion
+    if (!v || v === root.defaultsRanFor) return
+    if (!Agent.defaultsDue(root.modulesData, v, root.settingOf("defaultsFor", ""))) return
+    root.defaultsRanFor = v
+    root.agentWrite(["modules", "defaults", "nexthop"], function (code) {
+      if (code === 0) root.writeSetting("defaultsFor", v)
+      root.requestModules()
+    })
+  }
+  onAgentVersionChanged: if (agentVersion !== "") requestModules()
+
+  // ---- the switch-over note --------------------------------------------------------
+  //
+  // For someone who ran Nexthop before 0.3.0: once, what changed. Shown
+  // while Nexthop's old history folder is there and the note has not been
+  // dismissed, remembered on the bar entry (`switchTold`).
+  property string oldData: ""   // yes | no, once asked
+  Process {
+    id: oldDataProc
+    command: ["sh", "-c", 'if [ -d "$1" ]; then echo yes; else echo no; fi', "sh", root.stateDir]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: { try { root.eventsData = JSON.parse(text) } catch (e) {} }
+      onStreamFinished: root.oldData = String(text || "").trim() === "yes" ? "yes" : "no"
     }
   }
+  property bool switchDismissed: false
+  readonly property bool switchNoteDue: agentReady && oldData === "yes"
+    && !switchDismissed && settingOf("switchTold", false) !== true
+  readonly property var retireFacts: hostWidget ? hostWidget.retireFacts : null
 
-  // A phone sharing its data, and whether we are being careful with it.
-  readonly property var metered: live && live.metered ? live.metered : null
-  readonly property bool meteredCare: !!(metered && metered.care)
+  // The modules the plugin turned on, said once (the agent's own told flag,
+  // shared with HopSense's own window: a person sees it on whichever they
+  // open first).
+  property bool toldDismissed: false
+  readonly property bool toldLineDue: agentReady && !toldDismissed
+    && !!(modulesData && modulesData.defaults && modulesData.defaults.told === false
+          && modulesData.defaults.line)
 
-  // The peak test is sized to saturate the link for a fixed duration, not
-  // to a fixed size, so it costs whatever the connection can carry: 285 MB
-  // measured on a fibre line, tens of megabytes on a phone. It also fires
-  // from a middle-click on the bar, which is easy to hit by accident. So on
-  // a metered link the first press arms it and the second runs it — never
-  // blocked, because measuring the cellular link is sometimes exactly what
-  // you want.
-  property bool peakArmed: false
-
-  Timer {
-    id: peakDisarm
-    interval: 8000
-    onTriggered: root.peakArmed = false
+  function dismissSwitch() {
+    root.switchDismissed = true
+    root.writeSetting("switchTold", true)
+    if (root.toldLineDue) root.markTold()
   }
+  function markTold() {
+    root.toldDismissed = true
+    root.agentWrite(["modules", "told", "nexthop"], function () { root.requestModules() })
+  }
+
+  // Nexthop's own settings that the agent now keeps: carried over once, at
+  // the switch, and only where the agent has no value of its own, so a
+  // choice made in HopSense is never written over.
+  function carryOverSettings() {
+    if (!root.agentReady || !root.live.settings) return
+    if (root.settingOf("settingsCarried", false) === true) return
+    var s = root.live.settings
+    var down = Number(root.setting("planDownMbps", 0))
+    var up = Number(root.setting("planUpMbps", 0))
+    var every = Number(root.setting("contentSpeedIntervalMin", 60))
+    if (down > 0 && s.plan_down_mbps === null) root.setAgentSetting("plan_down_mbps", down)
+    if (up > 0 && s.plan_up_mbps === null) root.setAgentSetting("plan_up_mbps", up)
+    if (every > 60 && s.check_interval_min === null)
+      root.setAgentSetting("check_interval_min", every)
+    if (root.setting("meteredCare", true) === false && s.metered_checks === false)
+      root.setAgentSetting("metered_checks", "on")
+    root.writeSetting("settingsCarried", true)
+  }
+  // Later, not inside the change: the carry-over writes a setting that
+  // switchNoteDue itself reads.
+  onSwitchNoteDueChanged: if (switchNoteDue) Qt.callLater(carryOverSettings)
+
+  onAgentReadyChanged: {
+    if (!agentReady) return
+    requestModules()
+    if (!oldDataProc.running && oldData === "") oldDataProc.running = true
+  }
+  Component.onCompleted: if (agentReady) { requestModules(); oldDataProc.running = true }
+
+  // ---- the peak test ---------------------------------------------------------------
+  //
+  // The agent runs it, within its own caps (at most 400 MB down and 200 MB
+  // up a press, three an hour, 1.5 GB a day), never on a phone's hotspot or
+  // a metered link, and answers in `live.modules.peak` with the sentence a
+  // person is told. Present only while the module is on.
+  readonly property var peak: agentReady && live.modules ? live.modules.peak : null
+  readonly property bool peakOn: peak !== null && peak !== undefined
+  readonly property bool peakBusy: peakOn && (peak.running === true || !!peak.asked)
+  property bool peakPressed: false
+  Timer { id: pressedReset; interval: 4000; onTriggered: root.peakPressed = false }
 
   function runPeakTest() {
-    if (meteredCare && !peakArmed) {
-      peakArmed = true
-      peakDisarm.restart()
-      return
-    }
-    peakArmed = false
-    peakDisarm.stop()
-    peakProc.command = ["sh", "-c",
-      "cd \"$1\" && exec python3 -m nexthopd.cli peak", "sh", pluginDir]
-    peakProc.running = true
+    if (!root.agentReady) { root.showTab("Speed"); return }
+    if (!root.peakOn || Agent.meteredCare(root.live)) { root.showTab("Speed"); return }
+    if (root.peakBusy || root.peakPressed) return
+    root.peakPressed = true
+    pressedReset.restart()
+    root.agentWrite(["peak", "--no-wait"])
   }
-  Process { id: peakProc }
+  function middleClick() { root.runPeakTest() }
 
-  function copyReport(window) {
-    reportProc.command = ["sh", "-c",
-      "cd \"$1\" && python3 -m nexthopd.cli report --window \"$2\" | wl-copy",
-      "sh", pluginDir, window || "24h"]
+  // A plain-text summary of the last 24 hours on the clipboard, for an ISP
+  // ticket: the agent writes it, wl-copy carries it.
+  function copyReport() {
+    reportProc.command = ["sh", "-c", 'sh "$1" report --text --hours 24 | wl-copy',
+                          "sh", root.pluginDir + "/bin/agent"]
     reportProc.running = true
   }
   Process { id: reportProc }
@@ -270,6 +449,12 @@ Panel {
 
   function toggle() { root.opened ? root.close() : root.openFromHotkey() }
 
+  function showTab(name) {
+    var i = root.tabNames.indexOf(name)
+    if (i >= 0) root.currentTab = i
+    root.openFromHotkey()
+  }
+
   function switchPanel(direction) {
     if (root.bar && typeof root.bar.switchPanelFrom === "function")
       return root.bar.switchPanelFrom(root.barIdentity, direction)
@@ -293,14 +478,11 @@ Panel {
   }
 
   // ---- tabs ----------------------------------------------------------------
-  readonly property var tabNames: ["Overview", "Latency", "Speed", "Wi-Fi",
-                                   "Apps", "Events", "Setup"]
   // Setup carries a glyph rather than a word: it is a destination you visit
   // rarely, and giving it an equal seventh of the strip would cost the six
   // tabs that are read constantly. Its name stays in tabNames so the IPC
   // route (`showTab Setup`) and the arrow keys treat it like any other.
   readonly property int setupTab: tabNames.length - 1
-  property int currentTab: 0
 
   IpcHandler {
     target: root.ipcTarget
@@ -310,11 +492,7 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function speedTest(): void { root.runPeakTest() }
-    function showTab(name: string): void {
-      var i = root.tabNames.indexOf(name)
-      if (i >= 0) root.currentTab = i
-      root.openFromHotkey()
-    }
+    function showTab(name: string): void { root.showTab(name) }
   }
 
   // ---- surface -------------------------------------------------------------
@@ -366,9 +544,10 @@ Panel {
             Text {
               textFormat: Text.PlainText
               // The bar entry's glyph, from the same function (barstate.js).
-              text: BarState.stateGlyph(root.live ? root.live.state : "",
-                root.live && !root.stale ? root.live.index : null)
-              color: root.bandColor(root.live && !root.stale ? root.live.index : null)
+              text: BarState.stateGlyph(root.netState,
+                root.agentReady && !root.stale && typeof root.live.index === "number"
+                  ? root.live.index : null)
+              color: root.bandColor(root.agentReady && !root.stale ? root.live.index : null)
               font.family: root.fontFamily
               font.pixelSize: Style.fontPx(1.6)
               anchors.verticalCenter: parent.verticalCenter
@@ -381,16 +560,16 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: {
+                  if (!root.agentReady) return "Nexthop"
                   var l = root.live
-                  if (!l) return "Nexthop"
-                  var name = l.link
-                    ? (l.link.ssid || l.link.name || l.link.iface || "") : ""
+                  // The network's name is the agent's, cleaned to one line;
+                  // plain text all the same, since a neighbour chooses it.
+                  var name = (l.link && l.link.ssid) || (l.route && l.route.iface) || ""
                   if (name) return name
                   // The link is gone, so there is no network to name. The
                   // app's own name sat here reading like a network called
                   // Nexthop; say what is true instead.
-                  return l.state === "local-down" || l.state === "wan-down"
-                    || l.state === "tunnel-down" ? "No network" : "Nexthop"
+                  return Agent.isDown(root.netState) ? "No network" : "Nexthop"
                 }
                 color: root.fg
                 font.family: root.fontFamily
@@ -403,27 +582,41 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   text: {
-                    var l = root.live
-                    if (!l) return "WAITING FOR DAEMON"
+                    var st = root.agentStatus
+                    if (st === "missing") return "HOPSENSE NOT INSTALLED"
+                    if (st === "update-agent") return "UPDATE HOPSENSE"
+                    if (st === "update-plugin") return "UPDATE THE PLUGIN"
+                    if (st === "not-running") return "HOPSENSE NOT RUNNING"
+                    if (!root.agentReady) return "WAITING FOR HOPSENSE"
                     if (root.stale) return "NO DATA FOR " + root.staleForS + " S"
-                    if (l.state === "captive") return "SIGN-IN REQUIRED"
-                    if (l.state === "dns-failing") return "NAME LOOKUPS FAILING"
-                    if (l.state === "local-down") return "ROUTER UNREACHABLE"
-                    if (l.state === "wan-down") return "NO INTERNET · ROUTER OK"
+                    var s = root.netState
+                    var l = root.live
+                    if (s === "captive") return "SIGN-IN REQUIRED"
+                    if (s === "dns-failing") return "NAME LOOKUPS FAILING"
+                    if (s === "local-down") return "ROUTER UNREACHABLE"
+                    if (s === "wan-down") return "NO INTERNET · ROUTER OK"
                     // Through a VPN it is the tunnel that went silent; nothing
                     // here may say the internet, or the ISP, did.
-                    if (l.state === "tunnel-down") return "VPN DOWN · ROUTER OK"
+                    if (s === "tunnel-down") return "VPN DOWN · ROUTER OK"
+                    if (s === "no-route") return "NO NETWORK"
+                    if (s === "paused") return "PAUSED"
+                    // States this plugin has no words of its own for: the
+                    // agent's own verdict, as local-v1 asks of a reader.
+                    if (s === "part-unreachable" || s === "blocked"
+                        || !BarState.knownState(s))
+                      return String(l.verdict || s).toUpperCase()
                     // The index is a weakest-link score whose slowest
                     // component can pin it, so it answers "how has this
                     // connection been" and not "is it bad right now".
                     // Queueing answers the second, and only earns a word
                     // here when it has one to say — clear adds nothing, so
                     // the common case costs no space at all.
-                    var band = (l.band || "").toUpperCase()
+                    var band = String(l.band || "").toUpperCase()
                     return band + root.pressureSuffix
                   }
-                  color: root.stale ? root.warnTone
-                    : (root.live && root.live.state !== "online"
+                  color: root.stale || (!root.agentReady && root.agentStatus !== "")
+                    ? root.warnTone
+                    : (root.agentReady && root.netState !== "online"
                        ? Commons.Color.urgent : root.dim)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -435,11 +628,12 @@ Panel {
                 // an ordinary band — a down state already says VPN itself.
                 Text {
                   readonly property var l: root.live
-                  visible: !!(l && l.vpn && !root.stale
-                              && l.state !== "tunnel-down" && l.state !== "local-down")
+                  visible: !!(root.agentReady && l.vpn && !root.stale
+                              && root.netState !== "tunnel-down"
+                              && root.netState !== "local-down")
                   textFormat: Text.PlainText
                   text: "· VIA VPN"
-                  color: "#bb9af7"
+                  color: root.modeTone
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.letterSpacing: 1
@@ -480,9 +674,9 @@ Panel {
               id: indexText
               textFormat: Text.PlainText
               anchors.right: parent.right
-              text: root.live && !root.stale && root.live.index !== null
-                && root.live.index !== undefined ? String(root.live.index) : "--"
-              color: root.bandColor(root.live && !root.stale ? root.live.index : null)
+              text: root.agentReady && !root.stale && typeof root.live.index === "number"
+                ? String(root.live.index) : "--"
+              color: root.bandColor(root.agentReady && !root.stale ? root.live.index : null)
               font.family: root.fontFamily
               font.pixelSize: Style.fontPx(2.4)
               font.weight: Font.Bold
@@ -504,10 +698,28 @@ Panel {
           }
         }
 
+        // ---- no agent, or one that does not fit -------------------------
+        AgentCard {
+          width: parent.width
+          panel: root
+          visible: !root.agentReady && root.agentStatus !== ""
+          height: visible ? implicitHeight : 0
+        }
+
+        // ---- told once ----------------------------------------------------
+        SwitchCard {
+          width: parent.width
+          panel: root
+          visible: root.switchNoteDue || root.toldLineDue
+          height: visible ? implicitHeight : 0
+        }
+
         // ---- tab strip ---------------------------------------------------
         Row {
           width: parent.width
           spacing: Style.space(6)
+          visible: root.agentReady
+          height: visible ? implicitHeight : 0
 
           Repeater {
             model: root.tabNames
@@ -553,12 +765,13 @@ Panel {
           }
         }
 
-        PanelSeparator { width: parent.width }
+        PanelSeparator { width: parent.width; visible: root.agentReady }
 
         // ---- the selected tab -------------------------------------------
         Loader {
           width: parent.width
-          active: root.opened
+          active: root.opened && root.agentReady
+          visible: active
           sourceComponent: [overviewTab, latencyTab, speedTab, wifiTab,
                             appsTab, eventsTab, settingsTab][root.currentTab]
         }

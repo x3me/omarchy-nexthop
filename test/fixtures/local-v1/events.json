@@ -1,0 +1,80 @@
+{
+  "events": [
+    {
+      "ap": null,
+      "cause": null,
+      "detail": "No internet for 1 min",
+      "end_unseen": false,
+      "ended_ts": 1791213840,
+      "id": 1,
+      "kind": "outage",
+      "leg": "wan",
+      "network": 2,
+      "open": false,
+      "severity": "error",
+      "ts": 1791213780
+    },
+    {
+      "ap": null,
+      "cause": null,
+      "detail": "The router stopped answering, so when it ended is not known",
+      "end_unseen": true,
+      "ended_ts": null,
+      "id": 2,
+      "kind": "disruption",
+      "leg": "local",
+      "network": 2,
+      "open": false,
+      "severity": "warn",
+      "ts": 1791214260
+    },
+    {
+      "ap": {
+        "from": "Upstairs hallway",
+        "to": null
+      },
+      "cause": {
+        "by": "ap",
+        "reason": 4,
+        "reason_text": "inactivity"
+      },
+      "detail": "Kicked by the access point (reason 4: inactivity) · rejoined another access point",
+      "end_unseen": false,
+      "ended_ts": 1791214860,
+      "id": 3,
+      "kind": "roam",
+      "leg": "local",
+      "network": 2,
+      "open": false,
+      "severity": "info",
+      "ts": 1791214860
+    },
+    {
+      "ap": null,
+      "cause": null,
+      "detail": "Tx rate dropped to 272 Mbps",
+      "end_unseen": false,
+      "ended_ts": null,
+      "id": 4,
+      "kind": "rate-drop",
+      "leg": "local",
+      "network": 2,
+      "open": true,
+      "severity": "warn",
+      "ts": 1791215670
+    }
+  ],
+  "from": 1791129376,
+  "left_out": 0,
+  "networks": [
+    {
+      "current": true,
+      "fingerprint": "5d1f0c2a9b7e4411",
+      "first_ts": 1791213360,
+      "last_ts": 1791215700,
+      "n": 2
+    }
+  ],
+  "to": 1791215776,
+  "v": 1
+}

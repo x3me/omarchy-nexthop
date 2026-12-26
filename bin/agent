@@ -1,0 +1,19 @@
+#!/bin/sh
+# The one way this plugin reaches HopSense's agent: run this user's own
+# `hopsense-agent` with the arguments given, and nothing else.
+#
+# Looked for on PATH first, then where HopSense's installer puts it
+# (~/.local/bin), because a session's PATH does not always carry that
+# folder. Nothing is downloaded or installed here; with no agent, exit 127
+# (the shell's own "command not found") and the panel says how to get one.
+#
+# Fixed argv: every caller passes its arguments as arguments, never as a
+# script, so nothing a caller holds is ever parsed by a shell.
+
+found=$(command -v hopsense-agent 2>/dev/null) || found=""
+for b in "$found" "${HOME:-/nonexistent}/.local/bin/hopsense-agent"; do
+  case $b in
+    /*) [ -f "$b" ] && [ -x "$b" ] && exec "$b" "$@" ;;
+  esac
+done
+exit 127

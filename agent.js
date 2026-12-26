@@ -1,0 +1,377 @@
+// Everything the plugin knows about HopSense's agent, in one place.
+//
+// Nexthop measures nothing itself any more: `hopsense-agent`, the open-source
+// HopSense agent (github.com/x3me/hopsense), does, and this plugin reads its
+// local read interface, local-v1 (spec/local-v1.md in that repository). That
+// contract is versioned and only grows within version 1, which is what lets a
+// plugin released on its own schedule keep reading an agent that updates on
+// another.
+//
+// What lives here: the handshake (is there an agent, is it new enough, is its
+// format one this plugin reads), the bounds on every line and document before
+// it is parsed, and the few derivations a tab needs that the contract leaves
+// to its reader (a state word for the bar, a band from a frequency, who ended
+// a Wi-Fi association). No figure is computed here that the agent publishes:
+// a second copy of a rule is the copy that forgets to refuse.
+//
+// Deliberately plain JS with no Qt calls and no `.pragma library` (it would
+// drop the QML context), so test/agent.js runs it in node against the
+// contract's own fixtures.
+
+// The contract's major version this plugin reads. Within it, keys are only
+// added; a reader ignores what it does not know.
+var CONTRACT = 1;
+
+// The first agent that has everything the tabs read: `stream apps`, the
+// modules and their defaults, the peak test, the person's settings, the
+// Wi-Fi's names and a year of hours (HopSense 0.1.96, 2026-12-26).
+var MIN_AGENT = "0.1.96";
+
+// What a line may be before it is parsed. The agent's own reads stop at
+// 256 KB for live.json and 2 MB for recent.json; nothing longer is one of
+// its documents, so nothing longer reaches JSON.parse in the shell.
+var MAX_LINE = { live: 262144, apps: 262144, recent: 2097152 };
+// A one-shot command's whole output: a day of minutes is about 600 KB.
+var MAX_DOC = 4194304;
+
+// A reading older than this is history, not now. The agent writes live.json
+// every 2 s while a stream reads it, so this is seven missed writes; and
+// every 10 s while nobody does, so the first reading a new stream prints
+// (written before its reader mark was seen) is not called stale.
+var STALE_AFTER_S = 15;
+
+// Exit codes of the agent's commands (local-v1, *Versions* and *Common
+// rules*) and of bin/agent.
+var EXIT_NO_AGENT = 127;   // bin/agent found no hopsense-agent
+var EXIT_TOO_OLD = 2;      // no `stream` command: 0.1.94 and earlier
+var EXIT_NO_CONTRACT = 3;  // the agent no longer serves version 1
+
+/**
+ * Is this a list? A JS array, or the sequence QML hands back for one once a
+ * document has passed through a property or a signal, for which
+ * `Array.isArray` is false. Found by the headless harness: the defaults
+ * never ran because the modules list read as "not an array".
+ */
+function isList(v) {
+    return v !== null && v !== undefined && typeof v === "object"
+        && typeof v.length === "number";
+}
+
+/** One `<key> <json>` line of `hopsense-agent stream`, or null. */
+function parseLine(line) {
+    if (typeof line !== "string") return null;
+    var sp = line.indexOf(" ");
+    if (sp <= 0) return null;
+    var key = line.slice(0, sp);
+    var cap = MAX_LINE[key];
+    if (!cap || line.length - sp - 1 > cap) return null;
+    var doc;
+    try { doc = JSON.parse(line.slice(sp + 1)); } catch (e) { return null; }
+    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return null;
+    return { key: key, doc: doc };
+}
+
+/** A one-shot command's JSON document, or null. */
+function parseDoc(text) {
+    if (typeof text !== "string" || text.length === 0 || text.length > MAX_DOC)
+        return null;
+    var doc;
+    try { doc = JSON.parse(text); } catch (e) { return null; }
+    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return null;
+    if (doc.v !== CONTRACT) return null;
+    return doc;
+}
+
+/** "0.1.96" -> [0, 1, 96]; null for anything else. */
+function versionParts(v) {
+    if (typeof v !== "string") return null;
+    var m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** Is `have` at least `want`? An unreadable version is not. */
+function versionAtLeast(have, want) {
+    var a = versionParts(have), b = versionParts(want);
+    if (!a || !b) return false;
+    for (var i = 0; i < 3; i++) {
+        if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return true;
+}
+
+/**
+ * What the stream process's exit says about the agent, or "" when it says
+ * nothing (it was stopped, or the agent was updated under it).
+ */
+function exitStatus(code) {
+    if (code === EXIT_NO_AGENT) return "missing";
+    if (code === EXIT_TOO_OLD) return "update-agent";
+    if (code === EXIT_NO_CONTRACT) return "update-plugin";
+    return "";
+}
+
+/**
+ * Where the plugin stands with the agent, from a `live` document:
+ *   "ok"            measuring, and new enough
+ *   "update-agent"  too old for this plugin: "Update HopSense"
+ *   "update-plugin" a contract this plugin does not read: "Update the plugin"
+ *   "not-running"   installed, but nothing is measuring now
+ * `missing` (no agent at all) comes from the process's exit, not a document.
+ */
+function handshake(live) {
+    if (!live) return "not-running";
+    if (live.v !== CONTRACT) return "update-plugin";
+    if (live.absent === "missing") return "not-running";
+    // A file the agent's reader refused (a link, a FIFO, oversized) is no
+    // reading; say so the same way as none.
+    if (live.absent) return "not-running";
+    if (!versionAtLeast(live.agent_version, MIN_AGENT)) return "update-agent";
+    if (live.running !== true) return "not-running";
+    return "ok";
+}
+
+/** Is this reading older than now allows? A reading with no time is. */
+function isStale(live, nowS) {
+    if (!live || typeof live.t !== "number") return true;
+    return nowS - live.t > STALE_AFTER_S;
+}
+
+/**
+ * The plugin's state word for a reading: what the bar's glyph and colour,
+ * and the panel's header, are chosen from. The agent's `state` is open, so
+ * a value this plugin does not know is passed through and shown as the
+ * agent's own verdict.
+ *
+ *   no-agent          no reading to show (see `handshake` for why)
+ *   online, degraded  measuring; degraded below 70, as Nexthop always had it
+ *   dns-failing       names fail while the legs answer
+ *   part-unreachable  part of the internet does not answer
+ *   blocked           this computer refuses every probe to the internet
+ *   paused, no-route, captive, local-down, wan-down, tunnel-down: the agent's
+ */
+function netState(live, stale) {
+    if (!live || stale || handshake(live) !== "ok") return "no-agent";
+    var s = live.state;
+    if (s === "ok") {
+        var since = live.since || {};
+        if (since.lookups_failing) return "dns-failing";
+        if (since.part_unreachable) return "part-unreachable";
+        if (live.internet_blocked) return "blocked";
+        if (typeof live.index === "number" && live.index < 70) return "degraded";
+        return "online";
+    }
+    return typeof s === "string" && s.length ? s : "unknown";
+}
+
+/** Down states: the bar turns urgent and counts how long. */
+function isDown(state) {
+    return state === "local-down" || state === "wan-down"
+        || state === "tunnel-down" || state === "no-route";
+}
+
+/** When the condition the bar is timing began, or 0. */
+function downSince(live, state) {
+    if (!live || !live.since) return 0;
+    if (isDown(state)) return live.since.outage || 0;
+    if (state === "dns-failing") return live.since.lookups_failing || 0;
+    if (state === "part-unreachable") return live.since.part_unreachable || 0;
+    return 0;
+}
+
+/** On a phone's hotspot, which no speed check or peak test runs on unless
+ *  the person said so (`metered_checks`). */
+function tethered(live) {
+    return !!(live && live.route && live.route.network_kind === "tether");
+}
+function meteredCare(live) {
+    return tethered(live) && !(live.settings && live.settings.metered_checks);
+}
+
+/** The Wi-Fi band of a centre frequency in MHz, as people say it. */
+function bandLabel(mhz) {
+    if (typeof mhz !== "number" || !isFinite(mhz)) return null;
+    if (mhz >= 2400 && mhz < 2500) return "2.4 GHz";
+    if (mhz >= 5150 && mhz < 5925) return "5 GHz";
+    if (mhz >= 5925 && mhz < 7125) return "6 GHz";
+    return null;
+}
+
+/** The 802.11 channel number of a centre frequency, or null. The same
+ *  arithmetic `iw` prints beside the frequency. */
+function channelOf(mhz) {
+    if (typeof mhz !== "number" || !isFinite(mhz)) return null;
+    if (mhz === 2484) return 14;
+    if (mhz >= 2412 && mhz <= 2472) return (mhz - 2407) / 5;
+    if (mhz === 5935) return 2;
+    if (mhz >= 5955 && mhz < 7125) return (mhz - 5950) / 5;
+    if (mhz >= 5160 && mhz < 5925) return (mhz - 5000) / 5;
+    return null;
+}
+
+/**
+ * The kind a Wi-Fi event is drawn as. The agent records a change of access
+ * point as `roam` or `disassociate` and, where its `kicks` module heard who
+ * ended the association, says so in `cause`: the access point (a kick, with
+ * its 802.11 reason), this computer giving up a lost link (a drop), or this
+ * computer moving on (a roam it chose). Nexthop drew those three apart; so
+ * does this.
+ */
+function linkKind(e) {
+    if (!e) return "";
+    var by = e.cause && e.cause.by;
+    if (e.kind === "roam" || e.kind === "disassociate") {
+        if (by === "ap") return "kick";
+        if (by === "link") return "drop";
+        if (e.kind === "roam") return "roam";
+    }
+    return e.kind || "";
+}
+
+/** The person's name for the access point an event left, joined, or both. */
+function apNames(e) {
+    var ap = e && e.ap;
+    return { from: ap && ap.from ? ap.from : null, to: ap && ap.to ? ap.to : null };
+}
+
+/** The half hour of `recent`, from its first point with a reading: the
+ *  slots before the agent's first probe are not a gap in anything. */
+function recentPoints(recent) {
+    if (!recent || !isList(recent.points)) return [];
+    var pts = recent.points;
+    for (var i = 0; i < pts.length; i++) {
+        if (pts[i] && pts[i].internet_ms !== null && pts[i].internet_ms !== undefined)
+            return pts.slice(i);
+    }
+    return [];
+}
+
+/**
+ * `query` rows as chart points shaped like `recent`'s, so one chart draws
+ * both. Nothing is filled in: a row is a minute (or an hour) that was
+ * measured, and where rows are further apart than a bucket and a half, a
+ * break is drawn, never a line across the time nobody watched.
+ *
+ * Loss: the larger of the two legs' own, since a row keeps each leg's
+ * mean loss and not the pooled count `recent` has. It only decides whether
+ * a loss tick is drawn and what the hover says.
+ */
+function historyPoints(doc) {
+    if (!doc || !isList(doc.rows)) return [];
+    var step = doc.bucket_s || 60;
+    var out = [];
+    var prev = null;
+    for (var i = 0; i < doc.rows.length; i++) {
+        var r = doc.rows[i];
+        if (!r || typeof r.t !== "number") continue;
+        if (prev !== null && r.t - prev > step * 1.5)
+            out.push({ t: prev + step, local_ms: null, internet_ms: null, wan_ms: null,
+                       loss_pct: null, vpn: false });
+        var l = r.local || {}, w = r.wan || {}, n = r.internet || {};
+        var losses = [l.loss_pct, n.loss_pct].filter(function (v) {
+            return typeof v === "number";
+        });
+        out.push({
+            t: r.t,
+            local_ms: l.p50_ms === undefined ? null : l.p50_ms,
+            internet_ms: n.p50_ms === undefined ? null : n.p50_ms,
+            wan_ms: w.p50_ms === undefined ? null : w.p50_ms,
+            loss_pct: losses.length ? Math.max.apply(null, losses) : null,
+            vpn: r.vpn === true,
+        });
+        prev = r.t;
+    }
+    return out;
+}
+
+/** The programs using the network: the `apps` stream's when it is open,
+ *  else the copy every `live` carries (read every 30 s). Null while the
+ *  module is off. */
+function appsOf(live, appsDoc) {
+    if (appsDoc && appsDoc.v === CONTRACT && appsDoc.apps) return appsDoc.apps;
+    return live && live.modules ? live.modules.apps || null : null;
+}
+function socketsOf(live, appsDoc) {
+    if (appsDoc && appsDoc.v === CONTRACT && appsDoc.sockets) return appsDoc.sockets;
+    return live && live.modules ? live.modules.sockets || null : null;
+}
+
+// The four modules the Nexthop plugin turns on in its name: the features
+// Nexthop's own engine had (decided 2026-12-25, "they are existing features
+// that users have and love").
+var NEXTHOP_MODULES = ["apps", "sockets", "peak", "kicks"];
+
+/**
+ * Should the plugin run `hopsense-agent modules defaults nexthop` now?
+ *
+ * Once for each agent version (`lastFor` is the version it last ran for),
+ * and whenever the agent's own list says one of the four has no choice yet:
+ * a module a later release builds arrives that way. Running it is safe in
+ * every case, since the agent writes the plugin's `on` only where nobody
+ * has chosen, never over a person's `off` (design/modules.md, *Who decides,
+ * and who wins*); this only saves running it when nothing could change.
+ */
+function defaultsDue(modulesDoc, agentVersion, lastFor) {
+    if (!modulesDoc || !isList(modulesDoc.modules)) return false;
+    if (!modulesDoc.defaults) return true;
+    if (agentVersion && agentVersion !== lastFor) return true;
+    for (var i = 0; i < modulesDoc.modules.length; i++) {
+        var m = modulesDoc.modules[i];
+        if (!m || NEXTHOP_MODULES.indexOf(m.name) < 0) continue;
+        if (m.state === "unavailable") continue;
+        if (m.by === null || m.by === undefined) {
+            if (m.state === "off" || m.state === "waiting") return true;
+        }
+    }
+    return false;
+}
+
+/** A module from `modules --json` by name, or null. */
+function moduleOf(modulesDoc, name) {
+    var list = modulesDoc && isList(modulesDoc.modules) ? modulesDoc.modules : [];
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].name === name) return list[i];
+    return null;
+}
+
+/**
+ * What bin/nexthop-retire found, from its output lines:
+ *   stopped <pid>    an old nexthopd from this plugin's folder, sent SIGTERM
+ *   elsewhere <pid>  a nexthopd from another folder, left alone
+ *   unit-stopped     its systemd user unit, turned off just now
+ *   unit-off         that unit, found already off
+ *   unit-kept        a nexthopd.service that is not this plugin's, left alone
+ * Facts about now, not about who acted: the shell's service and the bar
+ * both run the script at start, and either may find the work done.
+ */
+function retireFacts(text) {
+    var out = { stopped: 0, elsewhere: 0, unitOff: false, unitKept: false };
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length && i < 256; i++) {
+        var w = lines[i].split(" ")[0];
+        if (w === "stopped") out.stopped += 1;
+        else if (w === "elsewhere") out.elsewhere += 1;
+        else if (w === "unit-stopped" || w === "unit-off") out.unitOff = true;
+        else if (w === "unit-kept") out.unitKept = true;
+    }
+    return out;
+}
+
+/** What a pressed peak test waits for, in words (`modules.peak.waiting_for`,
+ *  open: a value this does not know is shown as the agent wrote it). */
+function waitWords(w) {
+    var words = {
+        "starting": "it is starting",
+        "outage": "the outage to end",
+        "sign-in": "this network's sign-in page",
+        "paused": "measuring to be resumed",
+        "check": "the speed check to finish",
+        "no-network": "a network",
+    };
+    return words[w] || String(w || "");
+}
+
+/** A unix time as HH:MM on this computer's clock. */
+function hhmm(ts) {
+    var d = new Date(ts * 1000);
+    return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":"
+        + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
+}

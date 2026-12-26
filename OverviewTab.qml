@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "format.js" as Fmt
+import "agent.js" as Agent
 
 // The default tab: is it me or is it them, in one glance.
 Column {
@@ -15,9 +16,7 @@ Column {
 
   spacing: Style.space(12)
 
-  readonly property bool outage: live
-    && (live.state === "wan-down" || live.state === "local-down"
-        || live.state === "tunnel-down")
+  readonly property bool outage: Agent.isDown(panel.netState)
 
   // Whether any point of the recent history went through a VPN — each point
   // carries its own flag, so the legend names the tunnel only when the chart
@@ -29,56 +28,48 @@ Column {
   }
 
   // The Speed pillar's hover text: what its number is made of and, when the
-  // pillar is dim, why the index is ignoring it. The caption under the pillar
-  // has room for about 21 characters ("114 Mbps · test: 365"); this is the
-  // sentence it abbreviates. Pure — takes live's speed_ctx and metered, reads
-  // nothing else — so test/overview_tip.js can run it.
-  function speedTip(ctx, metered) {
+  // pillar is dim, why the index is leaving it out. The caption under the
+  // pillar has room for about 21 characters ("114 Mbps · usually 365"); this
+  // is the sentence it abbreviates. Pure — takes live's `speed`, `settings`
+  // and whether this is a phone's hotspot, reads nothing else — so
+  // test/overview_tip.js can run it.
+  //
+  // HopSense keeps Speed to the checks of the last three hours on this
+  // network and Wi-Fi band, and scores it against the line's own normal;
+  // the plan a person types is shown beside it, never scored.
+  function speedTip(sp, settings, careOnHotspot) {
     function hhmm(ts) {
       var d = new Date(ts * 1000)
       return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":"
         + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
     }
-    if (!ctx) return ""
-    if (metered && metered.care)
-      return "Hourly checks are paused on " + metered.label + ",\n"
+    if (!sp) return ""
+    if (careOnHotspot)
+      return "Speed checks are paused on this phone's hotspot,\n"
         + "which is sharing its mobile data. Setup turns this off."
-    // Checks exist, but none describes the link now (speed_score's
-    // SPEED_CHECK_MAX_AGE_S and band rule), so the index stands without it.
-    if (ctx.stale === "band")
-      return "The Wi-Fi moved to " + ctx.band + " after the last check here.\n"
-        + "Left out of the score until a check on this band."
-    if (ctx.stale === "age")
-      return "The last check here was at " + hhmm(ctx.stale_ts) + ", over "
-        + Math.round(ctx.max_age_s / 3600) + " h ago.\n"
-        + "Left out of the score until a new one runs."
-    if (ctx.last_down === null || ctx.last_down === undefined)
-      return ctx.vpn ? "No speed check through this VPN yet."
-        : "No speed check on this network yet."
     var lines = []
-    if (ctx.basis === "plan") {
-      lines.push("Scored against your plan: " + Math.round(ctx.plan_down)
-        + " Mbps down.")
-      lines.push("Latest check: " + Math.round(ctx.last_down) + " Mbps.")
-      return lines.join("\n")
+    if (sp.last_down_mbps === null || sp.last_down_mbps === undefined) {
+      if (sp.last_failure)
+        return "The last speed check got no figure (" + sp.last_failure + ")."
+      return "No speed check on this network yet."
     }
-    var checks = ctx.checks_down || []
-    if (checks.length > 1)
-      lines.push("Median of the last " + checks.length + " checks here, newest first:\n"
-        + checks.map(function (v) { return Math.round(v) }).join(" · ") + " Mbps")
+    if (sp.scored && sp.samples > 1)
+      lines.push("Speed from the last " + sp.samples + " checks here"
+        + (sp.score_at ? ", the newest at " + hhmm(sp.score_at) : "") + ".")
+    else if (sp.scored)
+      lines.push("Speed from one check here"
+        + (sp.score_at ? ", at " + hhmm(sp.score_at) : "") + ".")
     else
-      lines.push("One recent check on this network: "
-        + Math.round(ctx.last_down) + " Mbps")
-    if (ctx.vpn) lines.push("Through the VPN, so this measures the tunnel.")
-    if (ctx.scored === false) {
-      if (ctx.peak_down && ctx.peak_ts)
-        lines.push("Not counted in the score: a speed test at " + hhmm(ctx.peak_ts)
-          + "\nread " + Math.round(ctx.peak_down) + " Mbps, far above this."
-          + (ctx.peak_until ? "\nCounted again from " + hhmm(ctx.peak_until) + "." : ""))
-      else if (ctx.min_samples && (ctx.samples || 0) < ctx.min_samples)
-        lines.push("Not counted in the score until there are "
-          + ctx.min_samples + " checks here.")
-    }
+      lines.push("Not counted in the score: no check here in the last 3 h\n"
+        + "on this Wi-Fi band.")
+    lines.push("Latest check: " + Math.round(sp.last_down_mbps) + " Mbps down"
+      + (typeof sp.last_up_mbps === "number"
+         ? ", " + Math.round(sp.last_up_mbps) + " up." : "."))
+    if (typeof sp.baseline_down_mbps === "number")
+      lines.push("Usually " + Math.round(sp.baseline_down_mbps) + " Mbps on this line.")
+    if (settings && typeof settings.plan_down_mbps === "number" && settings.plan_down_mbps > 0)
+      lines.push(Math.round(100 * sp.last_down_mbps / settings.plan_down_mbps)
+        + " % of your plan's " + Math.round(settings.plan_down_mbps) + " Mbps.")
     return lines.join("\n")
   }
 
@@ -97,7 +88,7 @@ Column {
   // page.
   Text {
     textFormat: Text.PlainText
-    visible: tab.live && tab.live.state === "captive"
+    visible: tab.panel.netState === "captive"
     height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
@@ -115,13 +106,12 @@ Column {
   // whose websites will not open.
   Text {
     textFormat: Text.PlainText
-    visible: tab.live && tab.live.state === "dns-failing"
+    visible: tab.panel.netState === "dns-failing"
     height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: {
-      var lk = tab.live ? tab.live.lookups : null
-      var d = lk ? tab.elapsed(lk.since) : ""
+      var d = tab.live && tab.live.since ? tab.elapsed(tab.live.since.lookups_failing) : ""
       return (d ? "Failing for " + d + ". " : "")
         + "Names are not resolving, so most websites won't open. The router "
         + "and the internet still answer by address: this is DNS, not your line."
@@ -136,12 +126,12 @@ Column {
   // charged to this connection's Reliability but never to the ISP.
   Text {
     textFormat: Text.PlainText
-    visible: tab.live && tab.live.state === "tunnel-down"
+    visible: tab.panel.netState === "tunnel-down"
     height: visible ? implicitHeight : 0
     width: parent.width
     wrapMode: Text.WordWrap
     text: {
-      var d = tab.live ? tab.elapsed(tab.live.down_since) : ""
+      var d = tab.live && tab.live.since ? tab.elapsed(tab.live.since.outage) : ""
       return (d ? "Down " + d + ". " : "")
         + "The router answers; the VPN tunnel does not. "
         + "Charged to this connection, not to your ISP."
@@ -164,7 +154,6 @@ Column {
     width: parent.width
     live: tab.live
     panel: tab.panel
-    anchor: tab.panel.setting("internetAnchor", "1.1.1.1")
     textColor: tab.panel.fg
     dimColor: tab.panel.dim
   }
@@ -189,15 +178,15 @@ Column {
       text: {
         var l = tab.live
         if (!l || !l.lag) return "--"
-        // The band is null when the whole window was lost. `lag.now` is
-        // still 1500 there because Responsiveness needs an anchor to land
-        // on, but 1500 is not a round trip and printing it three times
+        // The band is null when the whole window was lost. `now_ms` is
+        // still the anchor there because Responsiveness needs one to land
+        // on, but that is not a round trip and printing it three times
         // said the link was replying slowly when it was not replying.
-        if (l.lag.typical === null || l.lag.typical === undefined)
+        if (typeof l.lag.typical_ms !== "number")
           return tab.outage ? "no reply" : "--"
-        var best = l.lag.best !== null ? Math.round(l.lag.best) : "--"
-        var worst = l.lag.worst !== null ? Math.round(l.lag.worst) : "--"
-        return "best " + best + " · typical " + Math.round(l.lag.typical)
+        var best = typeof l.lag.best_ms === "number" ? Math.round(l.lag.best_ms) : "--"
+        var worst = typeof l.lag.worst_ms === "number" ? Math.round(l.lag.worst_ms) : "--"
+        return "best " + best + " · typical " + Math.round(l.lag.typical_ms)
           + " ms · worst " + worst
       }
       color: tab.panel.fg
@@ -214,18 +203,18 @@ Column {
     spacing: Style.space(14)
 
     readonly property real cell: (width - Style.space(14) * 2) / 3
-    readonly property var scores: tab.live && tab.live.scores ? tab.live.scores : {}
+    readonly property var pillars: tab.live && tab.live.pillars ? tab.live.pillars : {}
 
     ScorePillar {
       width: parent.cell
       label: "RESPONSIVENESS"
-      value: parent.scores.responsiveness !== undefined ? parent.scores.responsiveness : null
+      value: typeof parent.pillars.responsiveness === "number" ? parent.pillars.responsiveness : null
       note: {
         var l = tab.live
         if (!l || !l.lag) return "no data yet"
-        if (l.lag.typical === null || l.lag.typical === undefined)
+        if (typeof l.lag.typical_ms !== "number")
           return tab.outage ? "nothing is answering" : "no data yet"
-        return "lag " + Math.round(l.lag.typical) + " ms typical"
+        return "lag " + Math.round(l.lag.typical_ms) + " ms typical"
       }
       textColor: tab.panel.fg
       dimColor: tab.panel.dim
@@ -233,8 +222,8 @@ Column {
     ScorePillar {
       width: parent.cell
       label: "RELIABILITY"
-      value: parent.scores.reliability !== undefined ? parent.scores.reliability : null
-      // A 24-hour score barely moves in the first minute of an outage, so
+      value: typeof parent.pillars.reliability === "number" ? parent.pillars.reliability : null
+      // A day's score barely moves in the first minute of an outage, so
       // the number stays 100 and is honest. Green is not: it reads as
       // reassurance next to a dead link. The caption carries the live fact
       // instead of restating the window, and it is short enough to fit —
@@ -243,22 +232,15 @@ Column {
       note: {
         var l = tab.live
         if (!l) return ""
-        if (l.state === "captive") return "not signed in yet"
+        if (tab.panel.netState === "captive") return "not signed in yet"
         if (tab.outage) {
-          var d = tab.elapsed(l.down_since)
+          var d = l.since ? tab.elapsed(l.since.outage) : ""
           return d ? "down " + d : "outage now"
         }
-        // Charged against the time actually watched (a laptop that slept
-        // most of the day watched a few hours of it), so say how much when
-        // it is short of the day. Under the floor the number is withheld.
-        var c = tab.live.reliability_ctx
-        if (c && c.watched_s < c.min_s)
-          return "watched " + Math.floor(c.watched_s / 60) + " of "
-            + Math.round(c.min_s / 60) + " min"
-        if (c && c.watched_s < c.window_s - 1800)
-          return "watched " + Math.round(c.watched_s / 3600) + " of "
-            + Math.round(c.window_s / 3600) + " h"
-        return "last 24 h"
+        // HopSense charges a day watched on the network the computer is on
+        // now, and withholds the figure below an hour of it.
+        if (typeof parent.pillars.reliability !== "number") return "under an hour here"
+        return "a day on this network"
       }
       textColor: tab.panel.fg
       dimColor: tab.panel.dim
@@ -266,52 +248,42 @@ Column {
     ScorePillar {
       width: parent.cell
       label: "SPEED"
-      tip: tab.speedTip(tab.live ? tab.live.speed_ctx : null,
-                        tab.live ? tab.live.metered : null)
-      value: parent.scores.speed !== undefined ? parent.scores.speed : null
-      // A figure the index is ignoring must not shout in red as though it
+      tip: tab.speedTip(tab.live ? tab.live.speed : null,
+                        tab.live ? tab.live.settings : null,
+                        Agent.meteredCare(tab.live))
+      value: typeof parent.pillars.speed === "number" ? parent.pillars.speed : null
+      // A figure the index is leaving out must not shout in red as though it
       // were the verdict — it is being reported, not counted.
       toneOverride: {
-        var c = tab.live ? tab.live.speed_ctx : null
-        return c && c.scored === false ? tab.panel.dim : null
+        var sp = tab.live ? tab.live.speed : null
+        return sp && sp.scored === false ? tab.panel.dim : null
       }
       note: {
-        // Say why it is blank, or the pause reads as a fault. This is the
-        // whole point of detecting the hotspot: the checks are ~14 MB each
-        // and hourly, which is data the user did not offer.
-        var m = tab.live ? tab.live.metered : null
-        var ctx = tab.live ? tab.live.speed_ctx : null
-        var held = m && m.care
-        if (ctx && !held && ctx.stale === "band")
-          return "moved to " + ctx.band
-        if (ctx && !held && ctx.stale === "age")
-          return "no check in " + Math.round(ctx.max_age_s / 3600) + " h"
-        if (!ctx || ctx.last_down === null || ctx.last_down === undefined)
-          return held ? "checks paused on " + m.label
-            : (ctx && ctx.vpn ? "no check via VPN yet" : "no content check yet")
-        var mbps = Math.round(ctx.last_down) + " Mbps"
-        // No content check runs while the line is down, so this figure is
-        // from before it. Saying "measured" would imply it is current.
+        // Say why it is blank, or the pause reads as a fault: on a phone's
+        // hotspot no check runs unless the person said so.
+        var sp = tab.live ? tab.live.speed : null
+        var held = Agent.meteredCare(tab.live)
+        if (!sp || typeof sp.last_down_mbps !== "number")
+          return held ? "checks paused on phone"
+            : (sp && sp.last_failure ? "last check failed"
+               : (tab.live && tab.live.vpn ? "no check via VPN yet" : "no speed check yet"))
+        var mbps = Math.round(sp.last_down_mbps) + " Mbps"
+        // No check runs while the line is down, so this figure is from
+        // before it. Saying "measured" would imply it is current.
         if (tab.outage) return mbps + " before the drop"
         if (held) return mbps + " · checks paused"
-        // Checks through a tunnel measure the tunnel. Run and said so, and
-        // judged only against other checks through the same one.
-        if (ctx.vpn) return mbps + " · via VPN"
-        if (ctx.basis === "plan")
-          return mbps + " vs " + Math.round(ctx.plan_down) + " plan"
-        // Not counted, and why. One check is the arrival check on a link
-        // that may still have been settling; a peak test that read far
-        // higher has already disproved this figure.
+        // Checks through a tunnel measure the tunnel.
+        if (tab.live.vpn) return mbps + " · via VPN"
         // Kept inside the column: "63 Mbps · usually 384" is the widest
         // caption that fits here, so anything longer elides mid-word. The
         // dim number already says it is not counted; this says why.
-        if (ctx.scored === false) {
-          if (ctx.peak_down)
-            return mbps + " · test: " + Math.round(ctx.peak_down)
-          return mbps + " · unconfirmed"
-        }
-        if (ctx.baseline_down && ctx.last_down < ctx.baseline_down * 0.6)
-          return mbps + " · usually " + Math.round(ctx.baseline_down)
+        if (sp.scored === false) return mbps + " · not counted"
+        if (typeof sp.baseline_down_mbps === "number"
+            && sp.last_down_mbps < sp.baseline_down_mbps * 0.6)
+          return mbps + " · usually " + Math.round(sp.baseline_down_mbps)
+        var plan = tab.live.settings ? tab.live.settings.plan_down_mbps : null
+        if (typeof plan === "number" && plan > 0)
+          return mbps + " vs " + Math.round(plan) + " plan"
         return mbps + " measured"
       }
       textColor: tab.panel.fg
@@ -339,11 +311,11 @@ Column {
       textFormat: Text.PlainText
       anchors.right: parent.right
       text: {
-        var l = tab.live
-        if (!l || !l.total || l.total.p50 === null) return ""
-        return "p50 " + Math.round(l.total.p50) + " ms · p95 "
-          + Math.round(l.total.p95) + " ms · jitter "
-          + (l.total.jitter !== null ? l.total.jitter.toFixed(1) : "--") + " ms"
+        var n = tab.live && tab.live.legs ? tab.live.legs.internet : null
+        if (!n || typeof n.p50_ms !== "number") return ""
+        return "p50 " + Math.round(n.p50_ms) + " ms · p95 "
+          + (typeof n.p95_ms === "number" ? Math.round(n.p95_ms) : "--") + " ms · jitter "
+          + (typeof n.jitter_ms === "number" ? n.jitter_ms.toFixed(1) : "--") + " ms"
       }
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
@@ -416,7 +388,7 @@ Column {
         Text {
           textFormat: Text.PlainText
           text: {
-            var r = tab.live && tab.live.rates ? tab.live.rates.rx_bps : null
+            var r = tab.live && tab.live.rates ? tab.live.rates.down_bytes_per_s : null
             return "󰇚 " + Fmt.rate(r)
           }
           color: Commons.Color.accent
@@ -426,7 +398,7 @@ Column {
         Text {
           textFormat: Text.PlainText
           text: {
-            var r = tab.live && tab.live.rates ? tab.live.rates.tx_bps : null
+            var r = tab.live && tab.live.rates ? tab.live.rates.up_bytes_per_s : null
             return "󰕒 " + Fmt.rate(r)
           }
           color: tab.panel.warnTone
@@ -436,9 +408,13 @@ Column {
       }
     }
 
+    // The peak test, the agent's: shown only while its module is on, and
+    // disabled while one is asked for or running. Its answer is said on
+    // the Speed tab.
     Rectangle {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
+      visible: tab.panel.peakOn
       width: runLabel.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: runHover.hovered
@@ -451,8 +427,8 @@ Column {
         id: runLabel
         textFormat: Text.PlainText
         anchors.centerIn: parent
-        text: tab.live && tab.live.peak_running ? "󰓅 Testing…"
-          : tab.panel.peakArmed ? "󰓅 Uses data · press again"
+        text: tab.panel.peak && tab.panel.peak.running ? "󰓅 Testing…"
+          : tab.panel.peakBusy || tab.panel.peakPressed ? "󰓅 Waiting…"
           : "󰓅 Run test"
         color: tab.panel.fg
         font.family: tab.panel.fontFamily
@@ -460,7 +436,7 @@ Column {
       }
       HoverHandler { id: runHover }
       TapHandler {
-        enabled: !(tab.live && tab.live.peak_running)
+        enabled: !tab.panel.peakBusy
         onTapped: tab.panel.runPeakTest()
       }
     }

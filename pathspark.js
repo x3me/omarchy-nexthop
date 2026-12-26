@@ -6,15 +6,15 @@
 // panel's layout.
 //
 // What this file owns is slot derivation and the paint. It owns no arithmetic
-// about the legs: the ISP leg is subtracted in the daemon (`score.wan_point_ms`)
-// and arrives per point, because the rule that matters there is the one that
+// about the legs: the leg past the router is subtracted by HopSense's agent
+// and arrives per point (`wan_ms`), because the rule that matters there is the one that
 // REFUSES to answer when a gateway reads slower than the internet behind it,
 // and a second copy of a refusal is the copy that forgets. Colours come in as
 // a function so `PathChain.legColor` stays the only place thresholds live.
 //
 // No `.pragma library`: it would drop the QML context and `Qt.rgba` with it.
 
-// 36 slots of 5 s is three minutes. recent.json holds 360 of them, but the
+// 36 slots of 5 s is three minutes. `recent` holds 360 of them, but the
 // Latency tab already draws the whole half hour; a second long window here
 // would be the same chart twice. Three minutes is what changes while you
 // watch, which is the point of putting it here.
@@ -44,21 +44,20 @@ var PAD = RING_R + RING_STROKE / 2 + 0.4;
 var DOWN_GAP = 2;
 
 /**
- * One leg's last `n` slots, newest last.
+ * One leg's last `n` slots, newest last, from local-v1 `recent` points.
  *
  * Three outcomes, and keeping them apart is the whole job:
  *   {v: ms}      measured
  *   {down: true} probes went out and nothing came back
  *   null         nothing to say — no probe was sent, or the figure is withheld
  *
- * `loss === null` is the daemon's way of saying it sampled nothing in that
- * bucket, which is a gap rather than an outage. A bucket that sampled and got
- * no reply carries a loss figure with no `total`, and that is down.
+ * `loss_pct === null` is the agent's way of saying it sent nothing in that
+ * bucket, which is a gap rather than an outage. A bucket that sent and got
+ * no reply carries a loss figure with no `internet_ms`, and that is down.
  *
- * But `loss` pools both legs' probes, so each leg is judged on its own:
- * `local_loss` / `total_loss` are null when that leg sent nothing, which is a
- * gap for that leg however busy the other was. Files from before 0.2.59 lack
- * both keys, and for them the pooled `loss` is all there is.
+ * But `loss_pct` pools both legs' probes, so each leg is judged on its own:
+ * `local_loss_pct` / `internet_loss_pct` are null when that leg sent
+ * nothing, which is a gap for that leg however busy the other was.
  *
  * `tunnel`, when given, keeps only the points whose own `vpn` flag matches it
  * and leaves the rest as gaps: the TUNNEL connector draws only what went
@@ -73,27 +72,27 @@ function slots(points, key, n, tunnel) {
     var from = Math.max(0, pts.length - (n || SLOTS));
     for (var i = from; i < pts.length; i++) {
         var p = pts[i];
-        if (!p || p.loss === null || p.loss === undefined) { out.push(null); continue; }
+        if (!p || p.loss_pct === null || p.loss_pct === undefined) { out.push(null); continue; }
         if (tunnel !== undefined && key !== "local" && !!p.vpn !== !!tunnel) {
             out.push(null);
             continue;
         }
         if (key === "local") {
             // The router probe sent nothing here: say nothing, not "down".
-            if ("local_loss" in p && p.local_loss === null) { out.push(null); continue; }
+            if (p.local_loss_pct === null) { out.push(null); continue; }
             // The router itself did not answer.
-            if (p.local === null || p.local === undefined) { out.push({ down: true }); continue; }
-            out.push({ v: p.local });
+            if (p.local_ms === null || p.local_ms === undefined) { out.push({ down: true }); continue; }
+            out.push({ v: p.local_ms });
             continue;
         }
         // No internet probe was sent here: a gap, not an outage.
-        if ("total_loss" in p && p.total_loss === null) { out.push(null); continue; }
+        if (p.internet_loss_pct === null) { out.push(null); continue; }
         // Nothing beyond the router answered at all.
-        if (p.total === null || p.total === undefined) { out.push({ down: true }); continue; }
+        if (p.internet_ms === null || p.internet_ms === undefined) { out.push({ down: true }); continue; }
         // It answered, but the subtraction was withheld — unknown, not zero,
         // and certainly not an outage.
-        if (p.wan === null || p.wan === undefined) { out.push(null); continue; }
-        out.push({ v: p.wan });
+        if (p.wan_ms === null || p.wan_ms === undefined) { out.push(null); continue; }
+        out.push({ v: p.wan_ms });
     }
     while (out.length < (n || SLOTS)) out.unshift(null);
     return out;

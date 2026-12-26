@@ -1,0 +1,82 @@
+{
+  "networks": [
+    {
+      "current": true,
+      "fingerprint": "5d1f0c2a9b7e4411",
+      "first_ts": 1791213360,
+      "last_ts": 1791215700,
+      "n": 2
+    }
+  ],
+  "tests": [
+    {
+      "asked": true,
+      "band_mhz": 5180,
+      "bytes": 20000000,
+      "down_mbps": 120.0,
+      "engine": "cloudflare",
+      "failure": null,
+      "jitter_ms": 1.0,
+      "kind": "content",
+      "network": 2,
+      "ok": true,
+      "ping_idle_ms": 8.0,
+      "ping_loaded_ms": 30.0,
+      "ts": 1791215360,
+      "up_mbps": 24.0,
+      "vpn": "wg0@FRA"
+    },
+    {
+      "asked": true,
+      "band_mhz": 5180,
+      "bytes": 352250000,
+      "down_mbps": 243.6,
+      "engine": "cloudflare",
+      "failure": null,
+      "jitter_ms": null,
+      "kind": "peak",
+      "network": 2,
+      "ok": true,
+      "ping_idle_ms": null,
+      "ping_loaded_ms": null,
+      "ts": 1791214960,
+      "up_mbps": 38.2,
+      "vpn": null
+    },
+    {
+      "asked": false,
+      "band_mhz": null,
+      "bytes": 20000000,
+      "down_mbps": null,
+      "engine": "cloudflare",
+      "failure": "down:http-429",
+      "jitter_ms": 1.0,
+      "kind": "content",
+      "network": 2,
+      "ok": false,
+      "ping_idle_ms": 8.0,
+      "ping_loaded_ms": 30.0,
+      "ts": 1791214560,
+      "up_mbps": null,
+      "vpn": null
+    },
+    {
+      "asked": false,
+      "band_mhz": 5180,
+      "bytes": 20000000,
+      "down_mbps": 290.0,
+      "engine": "cloudflare",
+      "failure": null,
+      "jitter_ms": 1.0,
+      "kind": "content",
+      "network": 2,
+      "ok": true,
+      "ping_idle_ms": 8.0,
+      "ping_loaded_ms": 30.0,
+      "ts": 1791213420,
+      "up_mbps": 58.0,
+      "vpn": null
+    }
+  ],
+  "v": 1
+}

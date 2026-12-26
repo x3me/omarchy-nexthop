@@ -1,0 +1,180 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "agent.js" as Agent
+
+// Told once. For someone who ran Nexthop before 0.3.0: what changed when it
+// moved onto HopSense's engine, and where the old history is. For everyone:
+// which measurements the plugin turned on in its name, as HopSense's agent
+// asks to be said (`modules --json`, `defaults.line`). Dismissed for good,
+// remembered on the bar entry and in the agent.
+//
+// A Column lays out only its visible children, so the lines that come and go
+// here need no `height: visible ? implicitHeight : 0` of their own; with one,
+// each wrapped line's height was asked for while it was being laid out (a
+// binding loop the headless harness showed).
+Column {
+  id: card
+
+  required property var panel
+  readonly property bool switchNote: panel.switchNoteDue
+  readonly property bool toldLine: panel.toldLineDue
+  readonly property var facts: panel.retireFacts
+
+  spacing: Style.space(8)
+
+  // What became of nexthopd, from bin/nexthop-retire's facts: what is true
+  // now, whoever acted.
+  readonly property string engineLine: {
+    var f = card.facts
+    if (!f) return ""
+    var out = []
+    if (f.unitOff)
+      out.push("Its old engine, nexthopd, is stopped and its systemd unit turned "
+        + "off; ~/.config/systemd/user/nexthopd.service can be deleted.")
+    else if (f.stopped > 0)
+      out.push("Its old engine, nexthopd, was stopped.")
+    else
+      out.push("Its old engine, nexthopd, no longer runs.")
+    if (f.elsewhere > 0)
+      out.push("A nexthopd started from another folder still runs; it was left alone.")
+    if (f.unitKept)
+      out.push("A nexthopd.service that is not this plugin's was left as it is.")
+    return out.join(" ")
+  }
+
+  // Each module on in Nexthop's name, with what it reads and costs, in the
+  // agent's own words: the one text every surface shows for it.
+  readonly property string consentTip: {
+    var d = card.panel.modulesData
+    var list = d && Agent.isList(d.modules) ? d.modules : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i]
+      if (m && m.by === "nexthop" && m.title && m.consent)
+        out.push(String(m.title).toUpperCase() + "\n" + m.consent)
+    }
+    return out.join("\n\n")
+  }
+
+  Text {
+    textFormat: Text.PlainText
+    visible: card.switchNote
+    text: "NEXTHOP NOW RUNS ON HOPSENSE'S ENGINE"
+    color: card.panel.dim
+    font.family: card.panel.fontFamily
+    font.pixelSize: Style.font.caption
+    font.letterSpacing: 1
+  }
+
+  component Line: Text {
+    textFormat: Text.PlainText
+    width: card.width
+    wrapMode: Text.WordWrap
+    color: card.panel.fg
+    font.family: card.panel.fontFamily
+    font.pixelSize: Style.font.bodySmall
+  }
+
+  Line {
+    visible: card.switchNote
+    text: "Lighter on this computer: 0.60 % of a core where nexthopd took 4.36 %, "
+      + "measured side by side on one laptop."
+  }
+  Line {
+    visible: card.switchNote
+    text: "HopSense's history starts fresh. Your old history stays on disk and "
+      + "is not carried over. To remove it:"
+  }
+  Text {
+    visible: card.switchNote
+    textFormat: Text.PlainText
+    text: "rm -r " + card.panel.tildePath(card.panel.stateDir)
+    color: card.panel.dim
+    font.family: card.panel.fontFamily
+    font.pixelSize: Style.font.bodySmall
+  }
+  Line {
+    visible: card.switchNote && card.engineLine !== ""
+    color: card.panel.dim
+    font.pixelSize: Style.font.caption
+    text: card.engineLine
+  }
+
+  // The modules line, with Turn off (to the switches) and the consent texts
+  // behind an (i).
+  Item {
+    width: parent.width
+    visible: card.toldLine
+    height: visible ? toldText.implicitHeight : 0
+
+    Text {
+      id: toldText
+      textFormat: Text.PlainText
+      width: parent.width - turnOff.implicitWidth - info.implicitWidth - Style.space(24)
+      wrapMode: Text.WordWrap
+      text: card.panel.modulesData && card.panel.modulesData.defaults
+        ? String(card.panel.modulesData.defaults.line || "") : ""
+      color: card.panel.fg
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Text {
+      id: info
+      textFormat: Text.PlainText
+      anchors.right: turnOff.left
+      anchors.rightMargin: Style.space(12)
+      anchors.top: parent.top
+      text: "󰋽"   // nf-md-information_outline
+      color: infoHover.hovered ? card.panel.fg : card.panel.dim
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      HoverHandler { id: infoHover }
+      PanelToolTip {
+        visible: infoHover.hovered && card.consentTip !== ""
+        text: card.consentTip
+      }
+    }
+    Text {
+      id: turnOff
+      textFormat: Text.PlainText
+      anchors.right: parent.right
+      anchors.top: parent.top
+      text: "Turn off"
+      color: offHover.hovered ? card.panel.fg : card.panel.dim
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      HoverHandler { id: offHover }
+      TapHandler { onTapped: card.panel.showTab("Setup") }
+    }
+  }
+
+  Rectangle {
+    width: gotIt.implicitWidth + Style.space(24)
+    height: Style.space(28)
+    color: gotHover.hovered
+      ? Style.hoverFillFor(card.panel.fg, Commons.Color.accent)
+      : Style.normalFillFor(card.panel.fg, Commons.Color.accent)
+    border.width: Style.normalBorderWidth
+    border.color: Style.normalBorderFor(card.panel.fg, Commons.Color.accent)
+
+    Text {
+      id: gotIt
+      textFormat: Text.PlainText
+      anchors.centerIn: parent
+      text: "󰄬 Got it"   // nf-md-check
+      color: card.panel.fg
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    HoverHandler { id: gotHover }
+    TapHandler {
+      onTapped: card.switchNote ? card.panel.dismissSwitch() : card.panel.markTold()
+    }
+  }
+
+  PanelSeparator { width: parent.width }
+}

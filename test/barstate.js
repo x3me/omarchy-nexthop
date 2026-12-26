@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const src = fs.readFileSync(path.join(__dirname, "..", "barstate.js"), "utf8");
 const B = new Function(src +
-  "\nreturn {stateGlyph: stateGlyph, contrast: contrast, readable: readable};")();
+  "\nreturn {stateGlyph: stateGlyph, knownState: knownState, contrast: contrast, readable: readable};")();
 
 function equal(actual, expected, label) {
   const got = JSON.stringify(actual);
@@ -29,13 +29,26 @@ equal(B.stateGlyph("online", 50), MEDIUM, "50 is fair");
 equal(B.stateGlyph("online", 49), SLOW, "49 is poor");
 equal(B.stateGlyph("online", 0), SLOW, "0 is poor");
 equal(B.stateGlyph("online", null), SPEEDO, "no index");
-equal(B.stateGlyph("no-daemon", null), SPEEDO, "no daemon");
+equal(B.stateGlyph("no-agent", null), SPEEDO, "no agent: the plain mark, no verdict");
 equal(B.stateGlyph("degraded", 95), MEDIUM, "degraded outranks the index");
 equal(B.stateGlyph("captive", 10), "\u{F099D}", "captive");
 equal(B.stateGlyph("dns-failing", 10), "\u{F01D6}", "dns");
 equal(B.stateGlyph("local-down", 10), "\u{F16B5}", "router down");
 equal(B.stateGlyph("wan-down", null), "\u{F0C9B}", "internet down");
 equal(B.stateGlyph("tunnel-down", null), "\u{F0C9B}", "tunnel down");
+// The states HopSense's agent adds, and the ones the plugin derives from it
+// (agent.js netState).
+equal(B.stateGlyph("no-route", null), "\u{F0C9B}", "no network at all");
+equal(B.stateGlyph("part-unreachable", 90), "\u{F0A8E}", "part of the internet");
+equal(B.stateGlyph("blocked", null), "\u{F0ECC}", "probes refused by this computer");
+equal(B.stateGlyph("paused", null), "\u{F03E4}", "measuring paused");
+// The agent's `state` is open: a later one gets a question, not a verdict.
+equal(B.stateGlyph("on-the-moon", 95), "\u{F06F5}", "an unknown state");
+equal(B.knownState("on-the-moon"), false, "is not known");
+for (const s of ["no-agent", "online", "degraded", "captive", "dns-failing",
+                 "part-unreachable", "blocked", "paused", "no-route",
+                 "local-down", "wan-down", "tunnel-down"])
+  equal(B.knownState(s), true, s + " is known");
 
 // The amber against the bar backgrounds Omarchy ships (colors.toml
 // `background`, which the shell's template makes the opaque bar's colour).

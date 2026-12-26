@@ -5,11 +5,18 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "format.js" as Fmt
+import "agent.js" as Agent
 
 // Who is using the connection: top applications by TCP traffic, with an
 // honest bucket for what no unprivileged tool can attribute (QUIC/UDP,
-// protocol overhead). Rates are the last few seconds; totals are since the
-// daemon started.
+// protocol overhead). The agent's `apps` module, read every 3 s while this
+// tab is open (the bar streams `apps` only then). Rates are over the
+// agent's last interval; totals are since the module turned on or the
+// agent started. Nothing of it leaves the computer.
+//
+// A program's name is what the program calls itself: any program of this
+// user's can call itself `firefox`. It is shown as plain text, never as
+// markup, like every Text here.
 Column {
   id: tab
 
@@ -17,9 +24,18 @@ Column {
 
   spacing: Style.space(12)
 
-  readonly property var apps: panel.appsData && panel.appsData.apps
-    ? panel.appsData.apps : []
-  readonly property var other: panel.appsData ? panel.appsData.other : null
+  readonly property var module: Agent.appsOf(panel.live, panel.appsData)
+  readonly property var apps: module && Agent.isList(module.top) ? module.top : []
+  readonly property var other: module ? module.other : null
+  readonly property string sinceText: module && typeof module.since === "number"
+    ? "totals since " + Agent.hhmm(module.since) : ""
+
+  // Another user's programs are one row with no name; the agent never looks
+  // into them.
+  function nameOf(a) {
+    if (a.other_user) return "Another user's programs"
+    return a.name ? String(a.name) : "unnamed"
+  }
 
 
   Item {
@@ -38,7 +54,7 @@ Column {
     Text {
       textFormat: Text.PlainText
       anchors.right: parent.right
-      text: "totals since the daemon started"
+      text: tab.sinceText
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -48,7 +64,10 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.apps.length === 0
-    text: "Collecting — the first sample lands within a few seconds."
+    width: parent.width
+    wrapMode: Text.WordWrap
+    text: tab.module ? "Collecting — the first reading lands within a few seconds."
+      : "Off. Setup turns on Apps using the network."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.bodySmall
@@ -74,7 +93,7 @@ Column {
           Text {
             id: nameText
             textFormat: Text.PlainText
-            text: appRow.modelData.name
+            text: tab.nameOf(appRow.modelData)
               + (appRow.modelData.conns > 0
                  ? "  ·  " + appRow.modelData.conns
                    + (appRow.modelData.conns === 1 ? " conn" : " conns")
@@ -82,7 +101,7 @@ Column {
               // The kernel's round trip for this app's own sockets. Absent
               // for an app the kernel has not timed — QUIC-only traffic
               // shows no figure rather than a misleading zero.
-              + (appRow.modelData.rtt_ms
+              + (typeof appRow.modelData.rtt_ms === "number"
                  ? "  ·  " + appRow.modelData.rtt_ms.toFixed(0) + " ms"
                  : "")
             color: tab.panel.fg
@@ -92,8 +111,8 @@ Column {
           Text {
             textFormat: Text.PlainText
             anchors.right: parent.right
-            text: "󰇚 " + Fmt.rate(appRow.modelData.rx_bps)
-              + "   󰕒 " + Fmt.rate(appRow.modelData.tx_bps)
+            text: "󰇚 " + Fmt.rate(appRow.modelData.down_bytes_per_s)
+              + "   󰕒 " + Fmt.rate(appRow.modelData.up_bytes_per_s)
             color: tab.panel.dim
             font.family: tab.panel.fontFamily
             font.pixelSize: Style.font.caption
@@ -116,14 +135,16 @@ Column {
             height: Style.space(9)
             spacing: Math.max(1, Style.spaceReal(1.5))
 
-            readonly property var hist: appRow.modelData.hist || []
+            // The last minute, oldest first: [t, down, up] a point.
+            readonly property var hist: Agent.isList(appRow.modelData.hist)
+              ? appRow.modelData.hist : []
             readonly property int slots: 20
             readonly property real slotW:
               (width - spacing * (slots - 1)) / slots
             readonly property real peak: {
               var p = 1024
               for (var i = 0; i < hist.length; i++)
-                p = Math.max(p, hist[i][0] + hist[i][1])
+                p = Math.max(p, (hist[i][1] || 0) + (hist[i][2] || 0))
               return p
             }
 
@@ -154,7 +175,7 @@ Column {
                   width: parent.width
                   height: histSlot.sample
                     ? Math.min(parent.height,
-                        parent.height * histSlot.sample[0] / strip.peak)
+                        parent.height * (histSlot.sample[1] || 0) / strip.peak)
                     : 0
                   color: Commons.Color.accent
                 }
@@ -163,7 +184,7 @@ Column {
                   width: parent.width
                   height: histSlot.sample
                     ? Math.min(parent.height - rxSeg.height,
-                        parent.height * histSlot.sample[1] / strip.peak)
+                        parent.height * (histSlot.sample[2] || 0) / strip.peak)
                     : 0
                   color: tab.panel.warnTone
                 }
@@ -176,8 +197,8 @@ Column {
             textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: Fmt.bytes(appRow.modelData.rx_total)
-              + " down · " + Fmt.bytes(appRow.modelData.tx_total) + " up"
+            text: Fmt.bytes(appRow.modelData.down_total_bytes)
+              + " down · " + Fmt.bytes(appRow.modelData.up_total_bytes) + " up"
             color: tab.panel.dim
             font.family: tab.panel.fontFamily
             font.pixelSize: Style.font.caption
@@ -189,12 +210,12 @@ Column {
 
   PanelSeparator {
     width: parent.width
-    visible: tab.other !== null
+    visible: !!tab.other
   }
 
   Item {
     width: parent.width
-    visible: tab.other !== null
+    visible: !!tab.other
     height: otherText.implicitHeight
 
     Text {
@@ -209,7 +230,7 @@ Column {
       textFormat: Text.PlainText
       anchors.right: parent.right
       text: tab.other
-        ? "󰇚 " + Fmt.rate(tab.other.rx_bps) + "   󰕒 " + Fmt.rate(tab.other.tx_bps)
+        ? "󰇚 " + Fmt.rate(tab.other.down_bytes_per_s) + "   󰕒 " + Fmt.rate(tab.other.up_bytes_per_s)
         : ""
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
@@ -220,10 +241,13 @@ Column {
   Text {
     textFormat: Text.PlainText
     width: parent.width
+    visible: !!tab.module
     text: "Per-app numbers come from each TCP connection's own counters — no "
       + "packet capture, no root. QUIC (much of Chrome and YouTube) is UDP, "
       + "which Linux only attributes to privileged tools; it shows above as "
       + "unattributed instead of pretending the TCP list is everything."
+      + (tab.module && tab.module.truncated
+         ? " More connections were open than are read, so some are not counted." : "")
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption

@@ -8,21 +8,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Unit tests
-        run: python3 -m unittest discover -s test -v
-      - name: Manifest is valid JSON
-        run: python3 -c "import json; json.load(open('manifest.json'))"
-      - name: Daemon imports on stdlib alone
-        run: python3 -c "import nexthopd.daemon, nexthopd.cli, nexthopd.speedtest"
+          path: plugin
       # The shell's own manifest rules, the same script `omarchy plugin
-      # validate` runs. bash and jq are all it needs. Pinned to a commit so
-      # a run is reproducible; bump the SHA when upstream changes the rules:
+      # validate` runs (bash and jq are all it needs), taken from the shell's
+      # repository at a pinned commit so a run is reproducible. Bump the SHA
+      # when upstream changes the rules:
       #   gh api "repos/omacom/omarchy/commits?path=bin/omarchy-plugin-validate&sha=quattro&per_page=1" --jq '.[0].sha'
-      - name: Plugin validates against the shell's rules
+      - uses: actions/checkout@v4
+        with:
+          repository: omacom/omarchy
+          ref: f8835df6449c5349ad96fd75e338b2280bb8e0f8
+          path: omarchy
+          sparse-checkout: bin/omarchy-plugin-validate
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Every harness under test/ is plain node and prints what it checked.
+      # retire.js starts impostors of the old engine with python3, which the
+      # runner has; glyphs.js skips there (no Nerd Font).
+      - name: Tests
+        working-directory: plugin
         run: |
-          curl -fsSL --proto '=https' -o /tmp/omarchy-plugin-validate \
-            https://raw.githubusercontent.com/omacom/omarchy/f8835df6449c5349ad96fd75e338b2280bb8e0f8/bin/omarchy-plugin-validate
-          bash /tmp/omarchy-plugin-validate .
+          set -e
+          for t in test/*.js; do
+            echo "== $t"
+            node "$t"
+          done
+      - name: Plugin validates against the shell's rules
+        run: bash omarchy/bin/omarchy-plugin-validate plugin

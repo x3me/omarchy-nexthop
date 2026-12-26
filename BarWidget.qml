@@ -4,83 +4,197 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "barstate.js" as BarState
+import "agent.js" as Agent
 
 // Nexthop's bar entry: the one always-visible surface. Colour carries the
 // state — the number is detail, the colour is the verdict. Clicking opens
-// the panel; middle-click asks the daemon for a peak speed test.
+// the panel; middle-click asks HopSense's agent for a peak speed test.
 BarWidget {
   id: root
   moduleName: "io.github.x3me.nexthop"
 
-  // ---- live state ----------------------------------------------------------
-  //
-  // The shell never opens a state file itself. `nexthop stream` performs a
-  // bounded, non-blocking, no-follow, regular-file-only read and hands us
-  // whole lines, so an oversized file, a FIFO or a symlink swapped in at
-  // the predictable path is refused in a small short-lived process instead
-  // of allocating or stalling inside the long-lived shell.
-  // A URL, not a path: percent-encoded, so a space in the way becomes %20
-  // and `cd` fails. Decode before it is used as a filesystem path.
+  // A URL, not a path: percent-encoded, so a space in the way becomes %20.
+  // Decode before it is used as a filesystem path.
   readonly property string pluginDir:
     decodeURIComponent(Qt.resolvedUrl(".").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
+  // Every call to the agent goes through bin/agent, which runs this user's
+  // own `hopsense-agent` with fixed arguments or exits 127 when there is none.
+  readonly property string agentBin: pluginDir + "/bin/agent"
+  function agentCommand(args) { return ["sh", root.agentBin].concat(args) }
 
-  // One reader serves the whole widget: the panel below is created by this
-  // component and binds to these properties rather than opening anything
-  // itself, so the shell runs a single helper, not one per surface.
+  // ---- the agent's reading ---------------------------------------------------
+  //
+  // The shell never opens a state file. `hopsense-agent stream` does the
+  // bounded, no-follow, regular-file-only read of the agent's own files and
+  // prints versioned documents (local-v1), one line each, as they change;
+  // agent.js bounds and parses each line before anything here reads it.
+  //
+  // One reader serves the whole widget: the panel this component creates
+  // binds to these properties rather than starting its own.
   property var live: null
   property var recent: null
   property var appsData: null
 
+  // ok | missing | update-agent | update-plugin | not-running; "" before the
+  // first answer. See agent.js `handshake`.
+  property string agentStatus: ""
+  readonly property bool agentReady: agentStatus === "ok"
+
+  // What the stream carries. `live` always: the bar needs it, and the agent
+  // writes it every 2 s while it is read. The half hour (`recent`, a 46 KB
+  // rewrite every 5 s) only while the open panel shows a chart that draws
+  // it, and the programs (`apps`, a read of the system's table every 3 s)
+  // only while the Apps tab is open. The panel says which.
+  readonly property bool wantRecent: panelLoader.item
+    ? panelLoader.item.wantsRecent === true : false
+  readonly property bool wantApps: panelLoader.item
+    ? panelLoader.item.wantsApps === true : false
+  readonly property var streamArgs: {
+    var a = ["stream", "--v", String(Agent.CONTRACT), "live"]
+    if (wantRecent) a.push("recent")
+    if (wantApps) a.push("apps")
+    return a
+  }
+  onStreamArgsChanged: restartStream()
+
+  property bool restarting: false
+  property int failures: 0
+
   Process {
     id: stateStream
-    running: true
-    command: ["sh", "-c",
-              'cd "$1" && exec python3 -m nexthopd.cli stream live apps recent',
-              "sh", root.pluginDir]
+    command: root.agentCommand(root.streamArgs)
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function (line) { root.applyStream(line) }
     }
-    onExited: streamRestart.start()
+    onExited: function (code, status) { root.streamExited(code) }
   }
 
-  // The reader dies with the daemon's package on an update; bring it back.
+  function restartStream() {
+    if (!stateStream.running) {
+      retryStream.stop()
+      stateStream.running = true
+      return
+    }
+    // SIGTERM: the stream takes its reader marks away and exits; onExited
+    // starts the new one at once.
+    root.restarting = true
+    stateStream.running = false
+  }
+
+  // "Check again" on the panel's cards: look for the agent now.
+  function checkAgain() {
+    root.failures = 0
+    root.restartStream()
+  }
+
+  function streamExited(code) {
+    if (root.restarting) {
+      root.restarting = false
+      stateStream.running = true
+      return
+    }
+    // No agent, one too old for `stream`, or one that no longer serves
+    // this plugin's contract: the exit says which. Anything else (an agent
+    // updated under the stream, a crash) is a reader to bring back.
+    var why = Agent.exitStatus(code)
+    if (why !== "") {
+      root.agentStatus = why
+      root.live = null
+      root.recent = null
+      root.appsData = null
+    }
+    root.failures += 1
+    retryStream.interval = Math.min(60000, 2000 * Math.pow(2, Math.min(5, root.failures - 1)))
+    retryStream.restart()
+  }
+
   Timer {
-    id: streamRestart
-    interval: 2000
+    id: retryStream
+    repeat: false
     onTriggered: stateStream.running = true
   }
 
-  // Each file has a known small size; a line past its bound is not ours.
-  // live ~3 KB, apps ~8 KB, recent ~30 KB.
   function applyStream(line) {
-    var sp = line ? line.indexOf(" ") : -1
-    if (sp <= 0) return
-    var key = line.slice(0, sp)
-    if (line.length - sp - 1 > (key === "live" ? 262144 : 1048576)) return
-    var v
-    try { v = JSON.parse(line.slice(sp + 1)) } catch (e) { return }
-    if (v === null || v === undefined) return
-    if (key === "live") root.live = v
-    else if (key === "apps") root.appsData = v
-    else if (key === "recent") root.recent = v
+    var r = Agent.parseLine(line)
+    if (!r) return
+    if (r.key === "live") {
+      root.live = r.doc
+      root.agentStatus = Agent.handshake(r.doc)
+      root.failures = 0
+    } else if (r.key === "recent") {
+      root.recent = r.doc
+    } else if (r.key === "apps") {
+      root.appsData = r.doc
+    }
+  }
+
+  // ---- the old engine ----------------------------------------------------------
+  //
+  // Until 0.2.74 this plugin ran its own Python daemon, nexthopd. Stopped
+  // here, by identity (bin/nexthop-retire), and its systemd unit turned off;
+  // the shell's service runs the same script, so a plugin with no bar entry
+  // still retires it. What it found is for the panel's switch-over note.
+  property var retireFacts: null
+  Process {
+    id: retireProc
+    command: ["sh", root.pluginDir + "/bin/nexthop-retire", root.pluginDir]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.retireFacts = Agent.retireFacts(text)
+    }
+  }
+
+  // ---- the plugin's own update notice --------------------------------------------
+  //
+  // Is a newer Nexthop published? bin/nexthop-update-check asks the
+  // repository this was installed from, once a day and not at start, and
+  // changes nothing; the panel shows a quiet mark. Off with `updateCheck`.
+  readonly property bool updateCheckOn: setting("updateCheck", true) === true
+  property string pluginUpdate: ""   // current | behind | ahead | diverged | unknown
+  Process {
+    id: updateProc
+    command: ["sh", root.pluginDir + "/bin/nexthop-update-check", root.pluginDir]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var w = String(text || "").trim()
+        if (/^(current|behind|ahead|diverged|unknown)$/.test(w))
+          root.pluginUpdate = root.updateCheckOn ? w : ""
+      }
+    }
+  }
+  Timer {
+    id: updateTimer
+    // Not at start: the shell restarts on every theme change, and a check
+    // each time would be noise. Five minutes in, then daily.
+    interval: 300000
+    running: root.updateCheckOn
+    repeat: true
+    onTriggered: {
+      interval = 86400000
+      if (!updateProc.running) updateProc.running = true
+    }
+  }
+  onUpdateCheckOnChanged: if (!updateCheckOn) pluginUpdate = ""
+
+  Component.onCompleted: {
+    hasLabelSlot = ("labelText" in button)
+    stateStream.running = true
+    retireProc.running = true
   }
 
   // ---- freshness -----------------------------------------------------------
   //
-  // The stream emits only when live.json changes, so a daemon that has
-  // stopped writing — hung, or its reader gone — leaves the last snapshot
-  // on screen looking current, and the bar would hold a number from an
-  // hour ago as if it were now. The snapshot carries its own timestamp; a
-  // clock of our own tells "current" from "last seen". Five seconds is ten
-  // missed writes at 2 Hz. After a suspend the first tick can read stale
-  // until the next write lands, which is honest for as long as it lasts.
+  // The stream prints only when the reading changes, so an agent that has
+  // stopped writing would leave its last reading on screen looking current.
+  // The reading carries its own time; a clock of our own tells "now" from
+  // "last seen" (agent.js `STALE_AFTER_S`, seven missed writes).
   property real nowS: Date.now() / 1000
-  readonly property int staleAfterS: 5
-  readonly property bool stale: live !== null && typeof live.t === "number"
-    && (nowS - live.t) > staleAfterS
-  readonly property int staleForS: stale ? Math.round(nowS - live.t) : 0
+  readonly property bool stale: live !== null && agentReady && Agent.isStale(live, nowS)
+  readonly property int staleForS: stale && typeof live.t === "number"
+    ? Math.round(nowS - live.t) : 0
 
   Timer {
     interval: 1000
@@ -91,14 +205,14 @@ BarWidget {
 
   // ---- derived -------------------------------------------------------------
   readonly property string displayMode: setting("displayMode", "Index")
-  readonly property string netState: !live || stale ? "no-daemon" : (live.state || "online")
-  readonly property var index: !stale && live && live.index !== null && live.index !== undefined
+  readonly property string netState: Agent.netState(live, stale)
+  readonly property var index: netState !== "no-agent" && typeof live.index === "number"
     ? live.index : null
-  // `typical`, not `now`: the same p75 fold, but withheld when the whole
-  // window was lost, where `now` keeps the 1500 anchor Responsiveness scores
-  // against. The Overview reads it for the same reason.
-  readonly property var lagNow: !stale && live && live.lag
-    && live.lag.typical !== undefined ? live.lag.typical : null
+  // `typical_ms`, not `now_ms`: the same p75 fold, but withheld when the
+  // whole window was lost, where `now_ms` keeps the anchor Responsiveness
+  // scores against. The Overview reads it for the same reason.
+  readonly property var lagNow: netState !== "no-agent" && live.lag
+    && typeof live.lag.typical_ms === "number" ? live.lag.typical_ms : null
 
   // barForeground, not foreground: the bar keeps `foreground` pinned to the
   // theme's bar text for every transparency state, while `barForeground` is
@@ -129,12 +243,14 @@ BarWidget {
   // own glyph and the outage timer.
   readonly property color urgentColor: bar ? bar.urgent : Commons.Color.urgent
   readonly property color stateColor: {
+    if (netState === "no-agent" || netState === "paused") return okColor
     // A sign-in page is a gate, not a fault: warn, not urgent. Names not
     // resolving is the same tone — the line works; one service on it does not.
-    if (netState === "captive" || netState === "dns-failing") return warnColor
-    if (netState === "local-down" || netState === "wan-down"
-        || netState === "tunnel-down") return urgentColor
+    if (netState === "captive" || netState === "dns-failing"
+        || netState === "part-unreachable" || netState === "blocked") return warnColor
+    if (Agent.isDown(netState)) return urgentColor
     if (netState === "degraded") return warnColor
+    if (BarState.knownState(netState) === false) return warnColor
     if (index === null) return okColor
     if (index >= 80) return okColor
     if (index >= 50) return warnColor
@@ -146,25 +262,21 @@ BarWidget {
   // panel header through barstate.js, so the two cannot drift apart again.
   readonly property string glyph: BarState.stateGlyph(netState, index)
 
+  function elapsed(since) {
+    var s = Math.max(0, Math.round(root.nowS - since))
+    var m = Math.floor(s / 60)
+    return m > 0 ? m + "m" + (s % 60) + "s" : s + "s"
+  }
+
   // The figure beside the glyph: score, lag or how long something has been
   // down; "" when the glyph says it all.
   readonly property string barLabel: {
-    if (netState === "no-daemon" || netState === "captive") return ""
-    if (netState === "local-down" || netState === "wan-down"
-        || netState === "tunnel-down") {
-      var since = live && live.down_since ? live.down_since : 0
-      if (!since) return ""
-      var s = Math.max(0, Math.round(Date.now() / 1000 - since))
-      var m = Math.floor(s / 60)
-      return m > 0 ? m + "m" + (s % 60) + "s" : s + "s"
-    }
-    if (netState === "dns-failing") {
-      var began = live && live.lookups ? live.lookups.since : 0
-      if (!began) return ""
-      var d = Math.max(0, Math.round(Date.now() / 1000 - began))
-      var dm = Math.floor(d / 60)
-      return dm > 0 ? dm + "m" + (d % 60) + "s" : d + "s"
-    }
+    if (netState === "no-agent" || netState === "captive" || netState === "paused")
+      return ""
+    var since = Agent.downSince(live, netState)
+    if (Agent.isDown(netState) || netState === "dns-failing"
+        || netState === "part-unreachable")
+      return since ? elapsed(since) : ""
     if (displayMode === "Icon only") return ""
     if (displayMode === "Lag")
       return lagNow !== null ? Math.round(lagNow) + "ms" : "--"
@@ -221,14 +333,6 @@ BarWidget {
     }
   }
 
-  // The path travels as a positional argument, never spliced into the
-  // script — the same form every other Process here uses.
-  Process {
-    id: peakRequest
-    command: ["sh", "-c", 'cd "$1" && exec python3 -m nexthopd.cli peak',
-              "sh", root.pluginDir]
-  }
-
   // Why the width is measured here rather than left to the control:
   // BarIconButton is an *icon* button — it pins `fixedWidth` to a
   // single-glyph slot (27 px by default), so its implicitWidth is that slot
@@ -258,7 +362,6 @@ BarWidget {
   // the button exists; a Binding is the only way to write a property the
   // type may not declare without failing to load where it does not.
   property bool hasLabelSlot: false
-  Component.onCompleted: hasLabelSlot = ("labelText" in button)
   Binding {
     target: button
     property: "labelText"
@@ -294,29 +397,38 @@ BarWidget {
     foreground: root.stateColor
     useActiveColor: false
     tooltipText: {
-      if (!root.live) return "Nexthop: waiting for the daemon"
+      var st = root.agentStatus
+      if (st === "missing") return "Nexthop: HopSense is not installed"
+      if (st === "update-agent") return "Nexthop: HopSense needs an update"
+      if (st === "update-plugin") return "Nexthop: this plugin needs an update"
+      if (st === "not-running") return "Nexthop: HopSense is not running"
+      if (!root.live || st === "") return "Nexthop: waiting for HopSense"
       if (root.stale) return "Nexthop: no data for " + root.staleForS + " s"
       var l = root.live
-      var name = l.link && (l.link.ssid || l.link.name) || ""
-      var parts = [name, (l.index !== null ? l.index + " " + l.band : "")]
-      if (l.state === "dns-failing")
+      var name = (l.link && l.link.ssid) || (l.route && l.route.iface) || ""
+      var parts = [name, (typeof l.index === "number" ? l.index + " " + (l.band || "") : "")]
+      if (root.netState === "dns-failing")
         parts.push("Name lookups failing: most websites won't open")
-      if (l.local && l.local.p50 !== null && l.wan && l.wan.p50 !== null)
-        parts.push("local " + l.local.p50 + " ms · "
-                   + (l.vpn ? "tunnel " : "wan ") + l.wan.p50 + " ms")
+      else if (BarState.knownState(root.netState) === false || root.netState === "blocked"
+               || root.netState === "part-unreachable" || root.netState === "paused")
+        parts.push(l.verdict || "")
+      var legs = l.legs || {}
+      if (legs.local && typeof legs.local.p50_ms === "number"
+          && legs.wan && typeof legs.wan.p50_ms === "number")
+        parts.push("local " + legs.local.p50_ms + " ms · "
+                   + (l.vpn ? "tunnel " : "wan ") + legs.wan.p50_ms + " ms")
       if (l.vpn) parts.push("via VPN " + l.vpn.iface)
       return parts.filter(function(p) { return p && p.length }).join("\n")
     }
 
     onPressed: function(b) {
       if (b === Qt.MiddleButton) {
-        // The easiest way to spend a phone's data by accident: a stray
-        // middle-click saturating the link. On a metered connection this
-        // opens the panel instead, where the button asks twice.
-        if (root.live && root.live.metered && root.live.metered.care)
-          root.open()
-        else
-          peakRequest.running = true
+        // The easiest way to spend a phone's data by accident is a stray
+        // middle-click saturating the link. The agent refuses a peak test on
+        // a hotspot anyway; there the panel opens instead, where its Speed tab
+        // says why. With no agent, or the test off, the panel says that too.
+        if (panelLoader.item && panelLoader.item.middleClick)
+          panelLoader.item.middleClick()
       } else {
         root.togglePanel()
       }

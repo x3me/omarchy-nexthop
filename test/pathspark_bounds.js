@@ -113,11 +113,12 @@ if (seen.length) {
   process.exit(1);
 }
 // The tunnel filter: each connector keeps only points measured on its own
-// path, and the router leg keeps everything.
+// path, and the router leg keeps everything. Points are local-v1 `recent`
+// points: round trips in ms, losses in percent.
 const mixed = [
-  { t: 1, loss: 0, local: 2, total: 9, wan: 7 },
-  { t: 2, loss: 0, local: 2, total: 150, wan: 148, vpn: 1 },
-  { t: 3, loss: 1, local: 2, total: null, wan: null, vpn: 1 },
+  { t: 1, loss_pct: 0, local_ms: 2, internet_ms: 9, wan_ms: 7, vpn: false },
+  { t: 2, loss_pct: 0, local_ms: 2, internet_ms: 150, wan_ms: 148, vpn: true },
+  { t: 3, loss_pct: 50, local_ms: 2, internet_ms: null, wan_ms: null, vpn: true },
 ];
 const want = (got, exp, what) => {
   if (JSON.stringify(got) !== JSON.stringify(exp)) {
@@ -130,15 +131,26 @@ want(Spark.slots(mixed, "wan", 3, false), [{ v: 7 }, null, null], "line");
 want(Spark.slots(mixed, "wan", 3), [{ v: 7 }, { v: 148 }, { down: true }], "unfiltered");
 want(Spark.slots(mixed, "local", 3, true), [{ v: 2 }, { v: 2 }, { v: 2 }], "router leg");
 
-// Each leg is judged on its own sends. `loss` pools both, so a bucket where
-// only one leg's probes ran is a gap for the other, not an outage (HopSense).
+// Each leg is judged on its own sends. `loss_pct` pools both, so a bucket
+// where only one leg's probes ran is a gap for the other, not an outage.
 const legs = [
-  { local: null, total: 8, wan: 6, loss: 0, local_loss: null, total_loss: 0 },    // router ping absent
-  { local: 2, total: null, wan: null, loss: 0, local_loss: 0, total_loss: null }, // internet probes absent
-  { local: null, total: null, wan: null, loss: 1, local_loss: 1, total_loss: 1 }, // everything lost
-  { local: null, total: 8, wan: 6, loss: 0 },                                     // pre-0.2.59 file
+  { local_ms: null, internet_ms: 8, wan_ms: 6, loss_pct: 0, local_loss_pct: null, internet_loss_pct: 0 },    // router ping absent
+  { local_ms: 2, internet_ms: null, wan_ms: null, loss_pct: 0, local_loss_pct: 0, internet_loss_pct: null }, // internet probes absent
+  { local_ms: null, internet_ms: null, wan_ms: null, loss_pct: 100, local_loss_pct: 100, internet_loss_pct: 100 }, // everything lost
+  { local_ms: 2, internet_ms: 8, wan_ms: null, loss_pct: 0, local_loss_pct: 0, internet_loss_pct: 0 },        // wan withheld
+  { local_ms: null, internet_ms: null, wan_ms: null, loss_pct: null, local_loss_pct: null, internet_loss_pct: null }, // nothing sent
 ];
-want(Spark.slots(legs, "local", 4), [null, { v: 2 }, { down: true }, { down: true }], "router leg, own sends");
-want(Spark.slots(legs, "wan", 4), [{ v: 6 }, null, { down: true }, { v: 6 }], "internet leg, own sends");
+want(Spark.slots(legs, "local", 5), [null, { v: 2 }, { down: true }, { v: 2 }, null], "router leg, own sends");
+want(Spark.slots(legs, "wan", 5), [{ v: 6 }, null, { down: true }, null, null], "internet leg, own sends");
+
+// The contract's own fixture, as the agent writes it: its second point lost
+// every internet probe through a tunnel (down on the tunnel connector, a
+// gap on the line's) while the router answered, and its third sent nothing
+// at all, which is a gap on every leg and never an outage.
+const recent = JSON.parse(fs.readFileSync(
+  path.join(__dirname, "fixtures", "local-v1", "recent.json"), "utf8"));
+want(Spark.slots(recent.points, "local", 3), [{ v: 2.1 }, { v: 2.3 }, null], "fixture router leg");
+want(Spark.slots(recent.points, "wan", 3, false), [{ v: 7.3 }, null, null], "fixture line");
+want(Spark.slots(recent.points, "wan", 3, true), [null, { down: true }, null], "fixture tunnel");
 
 console.log(`ok — ${checks} marks, all inside the canvas; tunnel slots ok; legs judged on their own sends`);

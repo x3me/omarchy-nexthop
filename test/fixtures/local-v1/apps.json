@@ -1,0 +1,75 @@
+{
+  "absent": null,
+  "apps": {
+    "interval_s": 3.0,
+    "other": {
+      "down_bytes_per_s": 340000.0,
+      "up_bytes_per_s": 12000.0
+    },
+    "since": 1791215176.0,
+    "t": 1791215775.0,
+    "top": [
+      {
+        "conns": 14,
+        "down_bytes_per_s": 1250000.0,
+        "down_total_bytes": 412000000,
+        "hist": [
+          [
+            1791215772.0,
+            900000.0,
+            20000.0
+          ],
+          [
+            1791215775.0,
+            1250000.0,
+            31000.0
+          ]
+        ],
+        "name": "firefox",
+        "other_user": false,
+        "queue_ms": 3.1,
+        "rtt_ms": 23.4,
+        "up_bytes_per_s": 31000.0,
+        "up_total_bytes": 9800000
+      },
+      {
+        "conns": 2,
+        "down_bytes_per_s": 0.0,
+        "down_total_bytes": 51000,
+        "hist": [
+          [
+            1791215772.0,
+            0.0,
+            0.0
+          ],
+          [
+            1791215775.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "name": null,
+        "other_user": true,
+        "queue_ms": null,
+        "rtt_ms": null,
+        "up_bytes_per_s": 0.0,
+        "up_total_bytes": 12000
+      }
+    ],
+    "truncated": false
+  },
+  "running": true,
+  "sockets": {
+    "floor_p50_ms": 19.8,
+    "queue_p50_ms": 2.9,
+    "queue_p95_ms": 31.0,
+    "rejected": 2,
+    "resent_sockets": 3,
+    "rtt_p50_ms": 24.1,
+    "rtt_p95_ms": 182.5,
+    "sockets": 11,
+    "t": 1791215775.0
+  },
+  "t": 1791215775.0,
+  "v": 1
+}

@@ -6,9 +6,11 @@ import qs.Commons as Commons
 import qs.Ui
 import "readout.js" as Readout
 import "format.js" as Fmt
+import "agent.js" as Agent
 
-// Speed: live throughput, content-check history as paired bars, and the
-// last peak result in full.
+// Speed: live throughput, the speed checks as paired bars, and the last
+// peak test in full. The checks and the peak test are HopSense's agent's:
+// the checks feed Speed, the peak test never does.
 Column {
   id: tab
 
@@ -16,7 +18,7 @@ Column {
 
   spacing: Style.space(12)
 
-  Component.onCompleted: panel.requestTests()
+  Component.onCompleted: { panel.requestTests(); panel.requestModules() }
 
   readonly property var tests: panel.testsData && panel.testsData.tests
     ? panel.testsData.tests : []
@@ -89,8 +91,8 @@ Column {
       if (!p || p.length < 2) return
       var peak = 10 * 1024
       for (var i = 0; i < p.length; i++) {
-        if (p[i].rx !== null) peak = Math.max(peak, p[i].rx)
-        if (p[i].tx !== null) peak = Math.max(peak, p[i].tx)
+        if (typeof p[i].down_bytes_per_s === "number") peak = Math.max(peak, p[i].down_bytes_per_s)
+        if (typeof p[i].up_bytes_per_s === "number") peak = Math.max(peak, p[i].up_bytes_per_s)
       }
       peak *= 1.1
       var t0 = p[0].t, span = Math.max(1, p[p.length - 1].t - t0)
@@ -128,8 +130,8 @@ Column {
           ctx.stroke()
         }
       }
-      draw("rx", true, Commons.Color.accent)
-      draw("tx", false, tab.panel.warnTone)
+      draw("down_bytes_per_s", true, Commons.Color.accent)
+      draw("up_bytes_per_s", false, tab.panel.warnTone)
 
       // Top-of-scale label so the silhouette has magnitude.
       ctx.font = "10px " + tab.panel.fontFamily
@@ -154,7 +156,8 @@ Column {
           ctx.lineTo(cx + 0.5, height)
           ctx.stroke()
           var label = Qt.formatTime(new Date(best.t * 1000), "HH:mm:ss")
-            + "  ·  \u2193 " + Fmt.rate(best.rx) + "  ·  \u2191 " + Fmt.rate(best.tx)
+            + "  ·  \u2193 " + Fmt.rate(best.down_bytes_per_s)
+            + "  ·  \u2191 " + Fmt.rate(best.up_bytes_per_s)
           Readout.draw(ctx, tab.panel.fontFamily, label, cx, width,
                        tab.panel.fg, Commons.Color.popups.background)
         }
@@ -195,27 +198,17 @@ Column {
       label: "RECEIVING"
       tint: Commons.Color.accent
       value: Fmt.rate(tab.panel.live && tab.panel.live.rates
-        ? tab.panel.live.rates.rx_bps : null)
+        ? tab.panel.live.rates.down_bytes_per_s : null)
     }
     BigStat {
       width: parent.cell
       label: "SENDING"
       tint: tab.panel.warnTone
       value: Fmt.rate(tab.panel.live && tab.panel.live.rates
-        ? tab.panel.live.rates.tx_bps : null)
+        ? tab.panel.live.rates.up_bytes_per_s : null)
     }
-    BigStat {
-      width: parent.cell
-      label: "DOWNLOADED"
-      value: Fmt.bytes(tab.panel.live && tab.panel.live.rates
-        ? tab.panel.live.rates.rx_total : null)
-    }
-    BigStat {
-      width: parent.cell
-      label: "UPLOADED"
-      value: Fmt.bytes(tab.panel.live && tab.panel.live.rates
-        ? tab.panel.live.rates.tx_total : null)
-    }
+    // Not ported: DOWNLOADED and UPLOADED, the totals since the daemon
+    // started. The agent publishes rates, not totals.
   }
 
   PanelSeparator { width: parent.width }
@@ -228,7 +221,7 @@ Column {
     Text {
       id: historyLabel
       textFormat: Text.PlainText
-      text: "CONTENT SPEED · FEEDS YOUR SCORE"
+      text: "SPEED CHECKS · FEED YOUR SCORE"
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -237,7 +230,7 @@ Column {
     Text {
       textFormat: Text.PlainText
       anchors.right: parent.right
-      text: tab.contentTests.length + " checks kept"
+      text: tab.contentTests.length + (tab.contentTests.length === 1 ? " check kept" : " checks kept")
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -301,7 +294,7 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.contentTests.length === 0
-    text: "No content checks yet — the first runs shortly after the daemon starts."
+    text: "No speed checks yet — the first runs once the line has been quiet a while."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.bodySmall
@@ -375,46 +368,18 @@ Column {
       v: parent.p ? (parent.p.down_mbps || 0).toFixed(1) + " Mbps" : "" }
     KvRow { width: parent.cell; k: "Upload"
       v: parent.p && parent.p.up_mbps ? parent.p.up_mbps.toFixed(1) + " Mbps" : "--" }
-    KvRow { width: parent.cell; k: "Idle ping"
-      v: parent.p && parent.p.ping_idle ? Math.round(parent.p.ping_idle) + " ms" : "--" }
-    KvRow {
-      width: parent.cell; k: "Loaded ping"
-      v: parent.p && parent.p.ping_loaded ? Math.round(parent.p.ping_loaded) + " ms" : "--"
-      vColor: parent.p && parent.p.ping_loaded && parent.p.ping_idle
-        && parent.p.ping_loaded > parent.p.ping_idle * 3
-        ? tab.panel.warnTone : tab.panel.fg
-    }
+    // Not ported: the idle and loaded pings. HopSense's peak test keeps
+    // no round trips.
     KvRow { width: parent.cell; k: "Data used"
       v: parent.p && parent.p.bytes ? (parent.p.bytes / 1e6).toFixed(0) + " MB" : "--" }
     KvRow { width: parent.cell; k: "Engine"
-      v: parent.p ? parent.p.engine : "" }
+      v: parent.p && parent.p.engine ? parent.p.engine : "--" }
+    KvRow { width: parent.cell; k: "Through"
+      v: parent.p && parent.p.vpn ? "VPN " + parent.p.vpn : "the line" }
   }
 
-  Item {
-    width: parent.width
-    height: serverKey.implicitHeight
-    visible: tab.lastPeak !== null && !!tab.lastPeak.server
-
-    Text {
-      id: serverKey
-      textFormat: Text.PlainText
-      text: "Server"
-      color: tab.panel.dim
-      font.family: tab.panel.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
-    Text {
-      textFormat: Text.PlainText
-      anchors.right: parent.right
-      width: parent.width - serverKey.implicitWidth - Style.space(10)
-      horizontalAlignment: Text.AlignRight
-      elide: Text.ElideLeft
-      text: tab.lastPeak && tab.lastPeak.server ? tab.lastPeak.server : ""
-      color: tab.panel.fg
-      font.family: tab.panel.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
-  }
+  // Not ported: the peak test's server. The agent's runs to the speed
+  // check's own host, and names no server.
 
   Text {
     textFormat: Text.PlainText
@@ -427,15 +392,40 @@ Column {
 
   PanelSeparator { width: parent.width }
 
+  // The peak test: its cost in the agent's own words (`modules --json`),
+  // the button while the module is on, and what became of the last press
+  // in the sentence the agent wrote for a person ("Three peak tests an hour
+  // at most: the next can run at 14:05.").
+  readonly property var peakModule: Agent.moduleOf(panel.modulesData, "peak")
+  readonly property var peak: panel.peak
+  readonly property string peakLine: {
+    if (!tab.panel.peakOn) {
+      if (tab.peakModule && tab.peakModule.state === "unavailable")
+        return "The peak test is not available on this computer."
+      return "The peak test is off. Setup turns it on."
+    }
+    if (Agent.meteredCare(tab.panel.live))
+      return "No peak test on a phone's hotspot: it would spend its mobile data."
+    var p = tab.peak
+    if (p.running)
+      return "Measuring the " + (p.phase === "upload" ? "upload" : "download") + "…"
+    if (p.asked && p.waiting_for)
+      return "Waiting for " + Agent.waitWords(p.waiting_for) + "."
+    if (p.outcome && p.outcome.message) return String(p.outcome.message)
+    var cost = tab.peakModule && tab.peakModule.cost ? String(tab.peakModule.cost) + " " : ""
+    return "About ten seconds each way, only when you ask. " + cost
+  }
+
   Item {
     width: parent.width
-    height: Style.space(28)
+    height: Math.max(peakText.implicitHeight, runButton.height)
 
     Text {
+      id: peakText
       textFormat: Text.PlainText
       anchors.verticalCenter: parent.verticalCenter
-      width: parent.width - runButton.width - Style.space(12)
-      text: "A peak test saturates the line for ~10 s each way — up to ~600 MB on a fast line. It only runs when you ask."
+      width: parent.width - (runButton.visible ? runButton.width : 0) - Style.space(12)
+      text: tab.peakLine
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -446,6 +436,7 @@ Column {
       id: runButton
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
+      visible: tab.panel.peakOn && !Agent.meteredCare(tab.panel.live)
       width: runText.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: runHover.hovered
@@ -458,8 +449,8 @@ Column {
         id: runText
         textFormat: Text.PlainText
         anchors.centerIn: parent
-        text: tab.panel.live && tab.panel.live.peak_running ? "󰓅 Testing…"
-          : tab.panel.peakArmed ? "󰓅 Uses data · press again"
+        text: tab.peak && tab.peak.running ? "󰓅 Testing…"
+          : tab.panel.peakBusy || tab.panel.peakPressed ? "󰓅 Waiting…"
           : "󰓅 Run test"
         color: tab.panel.fg
         font.family: tab.panel.fontFamily
@@ -467,19 +458,13 @@ Column {
       }
       HoverHandler { id: runHover }
       TapHandler {
-        enabled: !(tab.panel.live && tab.panel.live.peak_running)
-        onTapped: { tab.panel.runPeakTest(); refreshTimer.start() }
+        enabled: !tab.panel.peakBusy
+        onTapped: tab.panel.runPeakTest()
       }
     }
   }
 
-  // While a peak test runs, poll the tests list so the result appears.
-  Timer {
-    id: refreshTimer
-    interval: 3000
-    repeat: true
-    running: tab.panel.live && tab.panel.live.peak_running === true
-    onTriggered: tab.panel.requestTests()
-    onRunningChanged: if (!running) tab.panel.requestTests()
-  }
+  // When a press ends, read the checks again so its row appears.
+  readonly property bool peakBusy: tab.panel.peakBusy
+  onPeakBusyChanged: if (!peakBusy) tab.panel.requestTests()
 }

@@ -10,9 +10,11 @@ import "readout.js" as Readout
 // Stacking is the point — the top line is the latency you feel, and the
 // split says which side of the router owns it.
 //
-// `points` is an array of {t, local, total, loss, vpn} — local/total in ms or
-// null, loss 0..1 or null, vpn 1 when a tunnel carried that point. X is time,
-// so a suspend shows as a gap.
+// `points` is an array shaped like local-v1's `recent` points (and
+// agent.js `historyPoints` makes the history's rows the same shape):
+// {t, local_ms, internet_ms, wan_ms, loss_pct, vpn} — round trips in ms or
+// null, loss in percent or null, vpn true when a tunnel carried that point.
+// X is time, so a suspend shows as a gap.
 //
 // A point measured through a VPN is drawn in the tunnel colour and read out
 // as the tunnel, by its own flag — never by whether a VPN is up now, which
@@ -40,7 +42,7 @@ Canvas {
     var peak = 0
     for (var i = 0; i < points.length; i++) {
       var p = points[i]
-      if (p.total !== null && p.total !== undefined) peak = Math.max(peak, p.total)
+      if (typeof p.internet_ms === "number") peak = Math.max(peak, p.internet_ms)
     }
     return Math.max(minScaleMs, peak) * 1.08
   }
@@ -142,19 +144,19 @@ Canvas {
     }
 
     var i, r
-    var totalRuns = runs("total", false)
+    var totalRuns = runs("internet_ms", false)
     for (i = 0; i < totalRuns.length; i++) {
       r = totalRuns[i]
       area(r, wanColor, 0.20)
       line(r, wanColor, 1.5)
     }
-    var tunnelRuns = runs("total", true)
+    var tunnelRuns = runs("internet_ms", true)
     for (i = 0; i < tunnelRuns.length; i++) {
       r = tunnelRuns[i]
       area(r, tunnelColor, 0.20)
       line(r, tunnelColor, 1.5)
     }
-    var localRuns = runs("local")
+    var localRuns = runs("local_ms")
     for (i = 0; i < localRuns.length; i++) {
       r = localRuns[i]
       area(r, localColor, 0.5)
@@ -163,7 +165,7 @@ Canvas {
 
     ctx.fillStyle = lossColor
     for (i = 0; i < pts.length; i++) {
-      if (pts[i].loss !== null && pts[i].loss !== undefined && pts[i].loss > 0)
+      if (typeof pts[i].loss_pct === "number" && pts[i].loss_pct > 0)
         ctx.fillRect(xAt(pts[i].t) - 1, bottom - 8, 2, 8)
     }
 
@@ -185,23 +187,23 @@ Canvas {
         ctx.stroke()
 
         var parts = [Qt.formatTime(new Date(best.t * 1000), "HH:mm:ss")]
-        if (best.total !== null && best.total !== undefined) {
-          var local = best.local !== null && best.local !== undefined ? best.local : 0
-          // Same rule the daemon applies to the leg figures: if the router
-          // answered slower than the internet behind it, total = local + wan
-          // does not hold and the subtraction says nothing. Clamping the
-          // negative to zero printed "wan 0.0 ms" — a perfect ISP leg from
-          // an invalid measurement.
+        if (typeof best.internet_ms === "number") {
+          // The leg past the router is the agent's own figure, withheld
+          // (null) when the router answered slower than the internet behind
+          // it: the subtraction then says nothing, and clamping it to zero
+          // printed "wan 0.0 ms", a perfect ISP leg from an invalid
+          // measurement. No second copy of that refusal lives here.
           var legName = best.vpn ? "tunnel " : "wan "
-          parts.push(local > best.total + 1.0
-            ? legName + "\u2014"
-            : legName + Math.max(0, best.total - local).toFixed(1) + " ms")
-          parts.push("local " + local.toFixed(1) + " ms")
+          parts.push(typeof best.wan_ms === "number"
+            ? legName + best.wan_ms.toFixed(1) + " ms" : legName + "\u2014")
+          parts.push(typeof best.local_ms === "number"
+            ? "local " + best.local_ms.toFixed(1) + " ms" : "local \u2014")
         } else {
           parts.push("no data")
         }
-        if (best.loss !== null && best.loss !== undefined && best.loss > 0)
-          parts.push("loss " + Math.round(best.loss * 100) + "%")
+        if (typeof best.loss_pct === "number" && best.loss_pct > 0)
+          parts.push("loss " + (best.loss_pct < 1 ? best.loss_pct.toFixed(1)
+                                : Math.round(best.loss_pct)) + "%")
         var label = parts.join("  ·  ")
 
         Readout.draw(ctx, fontFamily, label, cx, width,

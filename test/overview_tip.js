@@ -1,5 +1,12 @@
-// Run OverviewTab.qml's speedTip() — the Speed pillar's hover text — in node.
-// Run with TZ=UTC (test_overview_qml.py does) so clock times are fixed.
+// Run OverviewTab.qml's speedTip() — the Speed pillar's hover text — in node,
+// on local-v1's `speed` and `settings` blocks. Times are printed on this
+// computer's clock, so the harness runs itself under TZ=UTC.
+
+if (process.env.TZ !== "UTC") {
+  const r = require("child_process").spawnSync(process.execPath, [__filename],
+    { stdio: "inherit", env: Object.assign({}, process.env, { TZ: "UTC" }) });
+  process.exit(r.status === null ? 1 : r.status);
+}
 
 const fs = require("fs");
 const path = require("path");
@@ -25,58 +32,48 @@ function equal(actual, expected, label) {
                     + "\n  want " + JSON.stringify(expected));
 }
 
+const live = JSON.parse(fs.readFileSync(
+  path.join(__dirname, "fixtures", "local-v1", "live.json"), "utf8"));
 const T1551 = Date.UTC(2026, 8, 17, 15, 51, 29) / 1000;
-const auto = {basis: "auto", last_down: 113.8, samples: 3, min_samples: 2,
-              checks_down: [165.3, 96.3, 113.8], scored: true, vpn: false};
+const speed = Object.assign({}, live.speed, { score_at: T1551 });
+const none = Object.assign({}, live.settings, { plan_down_mbps: null });
 
-equal(tip(null, null), "", "no context");
+equal(tip(null, null, false), "", "no speed block");
 
-equal(tip(auto, null),
-      "Median of the last 3 checks here, newest first:\n165 · 96 · 114 Mbps",
-      "scored: the median's inputs");
+equal(tip(speed, none, false),
+      "Speed from the last 3 checks here, the newest at 15:51.\n"
+      + "Latest check: 290 Mbps down, 48 up.\n"
+      + "Usually 300 Mbps on this line.",
+      "scored: from how many checks, the latest and the line's normal");
 
-// The case that started this: dimmed by a speed test run by hand.
-equal(tip(Object.assign({}, auto, {scored: false, peak_down: 365.3,
-                                    peak_ts: T1551, peak_until: T1551 + 3600}), null),
-      "Median of the last 3 checks here, newest first:\n165 · 96 · 114 Mbps\n"
-      + "Not counted in the score: a speed test at 15:51\n"
-      + "read 365 Mbps, far above this.\nCounted again from 16:51.",
-      "withdrawn by a test");
+equal(tip(speed, live.settings, false),
+      "Speed from the last 3 checks here, the newest at 15:51.\n"
+      + "Latest check: 290 Mbps down, 48 up.\n"
+      + "Usually 300 Mbps on this line.\n"
+      + "97 % of your plan's 300 Mbps.",
+      "the fixture's plan, shown beside the figure and never scored");
 
-equal(tip({basis: "auto", last_down: 88.4, samples: 1, min_samples: 2,
-           checks_down: [88.4], scored: false, vpn: false}, null),
-      "One recent check on this network: 88 Mbps\n"
-      + "Not counted in the score until there are 2 checks here.",
-      "too few checks");
+equal(tip(Object.assign({}, speed, { samples: 1 }), none, false),
+      "Speed from one check here, at 15:51.\n"
+      + "Latest check: 290 Mbps down, 48 up.\n"
+      + "Usually 300 Mbps on this line.",
+      "one check");
 
-equal(tip(Object.assign({}, auto, {vpn: true}), null),
-      "Median of the last 3 checks here, newest first:\n165 · 96 · 114 Mbps\n"
-      + "Through the VPN, so this measures the tunnel.", "through a VPN");
+equal(tip(Object.assign({}, speed, { scored: false, score: null }), none, false),
+      "Not counted in the score: no check here in the last 3 h\n"
+      + "on this Wi-Fi band.\n"
+      + "Latest check: 290 Mbps down, 48 up.\n"
+      + "Usually 300 Mbps on this line.",
+      "left out of the index");
 
-// Checks exist but none describes the link now: said, not shown as "none yet".
-equal(tip({basis: "auto", last_down: null, stale: "age", stale_ts: T1551,
-           max_age_s: 10800, vpn: false}, null),
-      "The last check here was at 15:51, over 3 h ago.\n"
-      + "Left out of the score until a new one runs.", "stale by age");
-equal(tip({basis: "auto", last_down: null, stale: "band", stale_ts: T1551,
-           band: "5 GHz", max_age_s: 10800, vpn: false}, null),
-      "The Wi-Fi moved to 5 GHz after the last check here.\n"
-      + "Left out of the score until a check on this band.", "stale by band");
-
-equal(tip({basis: "auto", last_down: null, pending: true, vpn: false}, null),
+equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: "down:http-429" }),
+          none, false),
+      "The last speed check got no figure (down:http-429).", "a failed check");
+equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: null }), none, false),
       "No speed check on this network yet.", "none yet");
-equal(tip({basis: "auto", last_down: null, pending: true, vpn: true}, null),
-      "No speed check through this VPN yet.", "none yet via VPN");
 
-equal(tip({basis: "plan", plan_down: 300, last_down: 281.6}, null),
-      "Scored against your plan: 300 Mbps down.\nLatest check: 282 Mbps.", "plan");
-
-equal(tip(auto, {care: true, label: "Plamen's iPhone"}),
-      "Hourly checks are paused on Plamen's iPhone,\n"
+equal(tip(speed, none, true),
+      "Speed checks are paused on this phone's hotspot,\n"
       + "which is sharing its mobile data. Setup turns this off.", "hotspot");
-// A hotspot the user chose to keep measuring is an ordinary network.
-equal(tip(auto, {care: false, label: "Plamen's iPhone"}),
-      "Median of the last 3 checks here, newest first:\n165 · 96 · 114 Mbps",
-      "hotspot, care off");
 
 console.log("speed tip ok");

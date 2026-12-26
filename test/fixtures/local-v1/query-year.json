@@ -1,0 +1,50 @@
+{
+  "bucket_s": 3600,
+  "from": 1791129376,
+  "networks": [
+    {
+      "current": false,
+      "fingerprint": "5d1f0c2a9b7e4411",
+      "first_ts": 1791210600,
+      "last_ts": 1791210600,
+      "n": 2
+    }
+  ],
+  "resolution": "hour",
+  "rows": [
+    {
+      "beyond": null,
+      "captive_minutes": 0,
+      "internet": {
+        "jitter_ms": 1.5,
+        "loss_pct": 0.0,
+        "p50_ms": 15.0,
+        "p95_ms": 22.0
+      },
+      "isp": null,
+      "local": {
+        "jitter_ms": 1.5,
+        "loss_pct": 0.0,
+        "p50_ms": 3.0,
+        "p95_ms": 6.0
+      },
+      "minutes": 19,
+      "network": 2,
+      "outage_minutes": 0,
+      "own_down_mbps": 10.0,
+      "own_up_mbps": 1.0,
+      "t": 1791210600,
+      "vpn": false,
+      "vpn_minutes": 0,
+      "wan": {
+        "jitter_ms": null,
+        "loss_pct": 0.0,
+        "p50_ms": 12.0,
+        "p95_ms": 16.0
+      }
+    }
+  ],
+  "to": 1793807776,
+  "tz_offset_s": 19800,
+  "v": 1
+}

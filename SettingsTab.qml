@@ -3,20 +3,20 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
 import qs.Ui
+import "agent.js" as Agent
 
-// The four settings worth reaching without leaving the panel, and an honest
-// pointer to the rest.
+// The settings worth reaching without leaving the panel.
+//
+// Two owners. What HopSense measures, and how its speed check behaves, are
+// the agent's: they live in the agent's own store and are changed through
+// its commands (`hopsense-agent modules on|off`, `settings set`), so they
+// hold for HopSense's own window and terminal too. What the bar shows and
+// whether this plugin looks for its own updates are the plugin's: they
+// live on the bar entry in ~/.config/omarchy/shell.json.
 //
 // Why this tab exists: Omarchy has no settings editor. Setup > Plugins
 // enables, disables, adds, clones and removes — nothing anywhere edits a
-// widget's own settings, and the shell keeps them inline on the bar entry in
-// shell.json. So every option this plugin has was, until now, reachable only
-// by hand-editing that file. Thirteen settings nobody can find is worse than
-// four they can.
-//
-// Only booleans are here. An enum or a number needs a picker and a keyboard,
-// and a half-built editor in a monitoring panel would be worse than sending
-// someone to the file that already works.
+// widget's own settings, and the shell keeps them inline on the bar entry.
 Column {
   id: tab
 
@@ -24,62 +24,62 @@ Column {
 
   spacing: Style.space(12)
 
-  // Writing goes through the host: the shell owns shell.json and rewrites the
-  // whole entry, so a setting is changed by handing back the entry with one
-  // field replaced. Absent that API — an older shell — the toggles stay
-  // visible but inert, and the note below says so rather than failing
-  // silently on a tap.
-  readonly property bool canWrite: !!(panel.bar && panel.bar.shell
-    && typeof panel.bar.shell.updateEntryInline === "function")
+  Component.onCompleted: panel.requestModules()
 
-  function put(key, value) {
-    if (!canWrite) return
-    var id = "io.github.x3me.nexthop"
-    var s = panel.settings
-    // The shell REPLACES the entry with what it is handed, so writing from
-    // an absent settings object would hand back {id, key} and drop every
-    // other setting the user has. Better to do nothing than to do that.
-    if (!s || typeof s !== "object") return
-    var entry = { "id": id }
-    for (var k in s) if (k !== "id") entry[k] = s[k]
-    entry[key] = value
-    panel.bar.shell.updateEntryInline(id, entry)
-  }
+  readonly property var agentSettings: panel.live && panel.live.settings
+    ? panel.live.settings : null
 
-  Text {
+  component Label_: Text {
     textFormat: Text.PlainText
-    text: "WHAT NEXTHOP MAY DO"
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption
     font.letterSpacing: 1
   }
 
-  // One row per toggle: name and one line of consequence on the left, the
-  // switch on the right. The consequence line is the point — a toggle whose
+  // One row per setting: name and one line of consequence on the left, the
+  // control on the right. The consequence line is the point — a toggle whose
   // effect you have to guess is not a setting, it is a dare.
   component Row_: Item {
     id: row
     required property string label
     required property string detail
-    required property bool value
-    required property string settingKey
+    property string tip: ""
+    default property alias control: slot.data
 
     width: parent.width
-    height: Math.max(texts.implicitHeight, sw.implicitHeight)
+    height: Math.max(texts.implicitHeight, slot.childrenRect.height)
 
     Column {
       id: texts
-      width: parent.width - sw.width - Style.space(14)
+      width: parent.width - slot.width - Style.space(14)
       spacing: Style.space(2)
       anchors.verticalCenter: parent.verticalCenter
 
-      Text {
-        textFormat: Text.PlainText
-        text: row.label
-        color: tab.panel.fg
-        font.family: tab.panel.fontFamily
-        font.pixelSize: Style.font.bodySmall
+      Row {
+        spacing: Style.space(6)
+        Text {
+          textFormat: Text.PlainText
+          text: row.label
+          color: tab.panel.fg
+          font.family: tab.panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+        // What it reads and keeps, what it costs, where its results go: the
+        // agent's one consent text for the module, behind an (i).
+        Text {
+          visible: row.tip !== ""
+          textFormat: Text.PlainText
+          text: "󰋽"   // nf-md-information_outline
+          color: tipHover.hovered ? tab.panel.fg : tab.panel.dim
+          font.family: tab.panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          HoverHandler { id: tipHover }
+          PanelToolTip {
+            visible: tipHover.hovered && row.tip !== ""
+            text: row.tip
+          }
+        }
       }
       Text {
         textFormat: Text.PlainText
@@ -92,95 +92,187 @@ Column {
       }
     }
 
-    ToggleSwitch {
-      id: sw
+    Item {
+      id: slot
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      checked: row.value
-      interactive: tab.canWrite
+      width: childrenRect.width
+      height: childrenRect.height
+    }
+  }
+
+  // ---- what HopSense measures ------------------------------------------------
+  Label_ { text: "MEASUREMENTS" }
+
+  Repeater {
+    // The four Nexthop always had, in the agent's order; a module this
+    // computer cannot run (another platform, a later version) is not offered.
+    model: {
+      var d = tab.panel.modulesData
+      var list = d && Agent.isList(d.modules) ? Array.prototype.slice.call(d.modules) : []
+      return list.filter(function (m) {
+        return m && Agent.NEXTHOP_MODULES.indexOf(m.name) >= 0 && m.state !== "unavailable"
+      })
+    }
+
+    Row_ {
+      id: moduleRow
+      required property var modelData
+      readonly property bool on: modelData.state === "on"
+      label: String(modelData.title || modelData.name)
+      tip: String(modelData.consent || "")
+      detail: (modelData.state === "waiting" ? "Your provider asks for this. "
+               : modelData.state === "on" && modelData.by === "nexthop" ? "On with Nexthop. " : "")
+        + String(modelData.cost || "")
+
+      ToggleSwitch {
+        checked: moduleRow.on
+        busy: tab.panel.writing
+        foreground: tab.panel.fg
+        onToggled: tab.panel.setModule(String(moduleRow.modelData.name), !moduleRow.on)
+      }
+    }
+  }
+
+  Text {
+    textFormat: Text.PlainText
+    visible: !tab.panel.modulesData
+    text: "Reading HopSense's measurements…"
+    color: tab.panel.dim
+    font.family: tab.panel.fontFamily
+    font.pixelSize: Style.font.caption
+  }
+
+  PanelSeparator { width: parent.width }
+
+  // ---- the speed check ------------------------------------------------------
+  Label_ { text: "SPEED CHECK" }
+
+  Row_ {
+    label: "Go easy on phone hotspots"
+    detail: "On a phone sharing its data, no speed check runs. Off, they run "
+      + "there too: up to "
+      + (tab.agentSettings && typeof tab.agentSettings.check_max_bytes === "number"
+         ? Math.round(tab.agentSettings.check_max_bytes / 1e6) + " MB" : "the check's size")
+      + " of someone's data plan a check."
+
+    ToggleSwitch {
+      checked: !(tab.agentSettings && tab.agentSettings.metered_checks === true)
+      interactive: tab.agentSettings !== null
       foreground: tab.panel.fg
-      onToggled: tab.put(row.settingKey, !row.value)
+      onToggled: tab.panel.setAgentSetting("metered_checks",
+        tab.agentSettings && tab.agentSettings.metered_checks === true ? "off" : "on")
+    }
+  }
+
+  // Numbers wait until typing stops, so a field being edited sends one
+  // change rather than one per keystroke.
+  component AgentNumber: NumberField {
+    id: num
+    required property string settingKey
+    // What 0 means to the agent: its schedule, or no plan.
+    required property string clearWord
+    property int pending: -1
+    fieldWidth: Style.space(92)
+    foreground: tab.panel.fg
+    fontFamily: tab.panel.fontFamily
+    fontSize: Style.font.bodySmall
+    onModified: function (v) { num.pending = v; debounce.restart() }
+    Timer {
+      id: debounce
+      interval: 900
+      onTriggered: {
+        var v = num.pending
+        num.pending = -1
+        tab.panel.setAgentSetting(num.settingKey, v > 0 ? v : num.clearWord)
+      }
     }
   }
 
   Row_ {
-    label: "Go easy on phone hotspots"
-    detail: "When the connection comes from a phone, pause the hourly speed "
-      + "checks and ask twice before a full test. About 14 MB an hour of "
-      + "someone's data plan."
-    value: tab.panel.setting("meteredCare", true)
-    settingKey: "meteredCare"
-  }
+    label: "How often (minutes)"
+    detail: {
+      var s = tab.agentSettings
+      var every = s && typeof s.check_every_min === "number"
+        ? "Every " + s.check_every_min + " min now. " : ""
+      return every + "0 follows the schedule; a person's interval can only make "
+        + "checks rarer, never more often."
+    }
 
-  PanelSeparator { width: parent.width }
+    AgentNumber {
+      settingKey: "check_interval_min"
+      clearWord: "default"
+      from: 0
+      to: 1440
+      stepSize: 15
+      value: tab.agentSettings && typeof tab.agentSettings.check_interval_min === "number"
+        ? tab.agentSettings.check_interval_min : 0
+    }
+  }
 
   Row_ {
-    label: "Measure speed automatically"
-    detail: "A small download every hour so the Speed score means something. "
-      + "Off, Speed goes blank rather than guessing."
-    value: tab.panel.setting("contentSpeed", true)
-    settingKey: "contentSpeed"
-  }
+    label: "Your plan, download (Mbps)"
+    detail: "Shown beside the speed, as a share of what you pay for. Never "
+      + "scored: Speed is judged against this line's own normal. 0 for none."
 
-  PanelSeparator { width: parent.width }
+    AgentNumber {
+      settingKey: "plan_down_mbps"
+      clearWord: "none"
+      from: 0
+      to: 100000
+      stepSize: 10
+      value: tab.agentSettings && typeof tab.agentSettings.plan_down_mbps === "number"
+        ? Math.round(tab.agentSettings.plan_down_mbps) : 0
+    }
+  }
 
   Row_ {
-    label: "Notify on outages"
-    detail: "A desktop notification when the connection drops and when it "
-      + "returns. Brief interruptions are logged either way and never "
-      + "notified."
-    value: tab.panel.setting("notifyOutage", true)
-    settingKey: "notifyOutage"
+    label: "Your plan, upload (Mbps)"
+    detail: "Beside the upload, the same way. 0 for none."
+
+    AgentNumber {
+      settingKey: "plan_up_mbps"
+      clearWord: "none"
+      from: 0
+      to: 100000
+      stepSize: 10
+      value: tab.agentSettings && typeof tab.agentSettings.plan_up_mbps === "number"
+        ? Math.round(tab.agentSettings.plan_up_mbps) : 0
+    }
   }
 
   PanelSeparator { width: parent.width }
+
+  // ---- the plugin's own ---------------------------------------------------------
+  Label_ { text: "NEXTHOP" }
 
   Row_ {
     label: "Tell me about updates"
     detail: "Once a day, asks the repository you installed from whether a "
-      + "newer version exists. Sends nothing about you, and installs nothing."
-    value: tab.panel.setting("updateCheck", true)
-    settingKey: "updateCheck"
+      + "newer Nexthop exists. Sends nothing about you, and installs nothing."
+
+    ToggleSwitch {
+      checked: tab.panel.settingOf("updateCheck", true) === true
+      interactive: tab.panel.canWrite
+      foreground: tab.panel.fg
+      onToggled: tab.panel.writeSetting("updateCheck",
+        !(tab.panel.settingOf("updateCheck", true) === true))
+    }
   }
 
-  PanelSeparator { width: parent.width }
-
-  Text {
-    textFormat: Text.PlainText
-    text: "EVERYTHING ELSE"
-    color: tab.panel.dim
-    font.family: tab.panel.fontFamily
-    font.pixelSize: Style.font.caption
-    font.letterSpacing: 1
-  }
-
-  // The honest part. Nine more settings exist and this panel is not the
-  // place to build a form for them, so say plainly where they live and what
-  // they are, rather than pretending these four are all there is.
+  // The honest part: one more setting exists, and this panel is not the
+  // place to build a picker for it.
   Text {
     textFormat: Text.PlainText
     width: parent.width
     wrapMode: Text.WordWrap
-    text: tab.canWrite
-      ? "Nine more settings live on this widget's entry in "
-        + "~/.config/omarchy/shell.json — what the bar shows, the internet "
-        + "anchor, probe interval, check frequency, speed-test engine, your "
-        + "plan speeds, throughput smoothing, and how long history is kept. "
-        + "Add them beside \"id\" and they apply without a restart."
-      : "This shell cannot write widget settings back, so the switches above "
-        + "are read-only. Edit this widget's entry in "
-        + "~/.config/omarchy/shell.json instead; changes apply without a "
-        + "restart."
-    color: tab.panel.dim
-    font.family: tab.panel.fontFamily
-    font.pixelSize: Style.font.caption
-  }
-
-  Text {
-    textFormat: Text.PlainText
-    width: parent.width
-    wrapMode: Text.WordWrap
-    text: "Defaults are sensible and nothing here needs changing to use it."
+    text: tab.panel.canWrite
+      ? "What the bar shows (displayMode: Index, Lag or Icon only) lives on "
+        + "this widget's entry in ~/.config/omarchy/shell.json, and applies "
+        + "without a restart."
+      : "This shell cannot write widget settings back, so the switch above is "
+        + "read-only. Edit this widget's entry in ~/.config/omarchy/shell.json "
+        + "instead; changes apply without a restart."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption

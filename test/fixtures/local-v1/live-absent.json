@@ -1,0 +1,156 @@
+{
+  "absent": "missing",
+  "agent_version": null,
+  "band": null,
+  "blocked": [],
+  "enrolled": false,
+  "index": null,
+  "instruments": [],
+  "internet_blocked": null,
+  "lag": {
+    "best_ms": null,
+    "icmp_ms": null,
+    "inflation": null,
+    "load": {
+      "added_ms": null,
+      "drain_ms": null,
+      "drain_settled": null,
+      "idle_p50_ms": null,
+      "idle_samples": 0,
+      "loaded_p50_ms": null,
+      "loaded_p95_ms": null,
+      "loaded_samples": 0,
+      "window_s": null
+    },
+    "now_ms": null,
+    "pressure": {
+      "queue_ms": null,
+      "source": null,
+      "state": null
+    },
+    "scored_ms": null,
+    "typical_ms": null,
+    "worst_ms": null
+  },
+  "legs": {
+    "beyond": null,
+    "edge": null,
+    "internet": {
+      "count": 0,
+      "jitter_ms": null,
+      "last_ms": null,
+      "loss_pct": null,
+      "max_ms": null,
+      "p50_ms": null,
+      "p75_ms": null,
+      "p95_ms": null
+    },
+    "isp": null,
+    "local": {
+      "count": 0,
+      "jitter_ms": null,
+      "last_ms": null,
+      "loss_pct": null,
+      "max_ms": null,
+      "p50_ms": null,
+      "p75_ms": null,
+      "p95_ms": null
+    },
+    "wan": {
+      "count": 0,
+      "jitter_ms": null,
+      "last_ms": null,
+      "loss_pct": null,
+      "max_ms": null,
+      "p50_ms": null,
+      "p75_ms": null,
+      "p95_ms": null
+    }
+  },
+  "link": {
+    "ap_name": null,
+    "band_mhz": null,
+    "kind": null,
+    "noise_dbm": null,
+    "retry_pct": null,
+    "rx_rate_mbps": null,
+    "signal_dbm": null,
+    "ssid": null,
+    "standard": null,
+    "station": null,
+    "tx_rate_mbps": null,
+    "width_mhz": null
+  },
+  "loaded": false,
+  "local_loss": null,
+  "lookups_cause": null,
+  "modules": {
+    "apps": null,
+    "peak": null,
+    "sockets": null
+  },
+  "observed": {},
+  "paused": false,
+  "pillars": {
+    "reliability": null,
+    "responsiveness": null,
+    "speed": null
+  },
+  "public": null,
+  "rates": {
+    "down_bytes_per_s": null,
+    "down_packets_per_s": null,
+    "up_bytes_per_s": null,
+    "up_packets_per_s": null
+  },
+  "reach": null,
+  "route": null,
+  "router_blocked": null,
+  "router_unprobed": false,
+  "running": false,
+  "settings": {
+    "check_every_min": null,
+    "check_interval_min": null,
+    "check_max_bytes": null,
+    "metered_checks": false,
+    "plan_down_mbps": null,
+    "plan_up_mbps": null
+  },
+  "since": {
+    "captive": null,
+    "lookups_failing": null,
+    "outage": null,
+    "part_unreachable": null
+  },
+  "speed": {
+    "asked": null,
+    "baseline_down_mbps": null,
+    "last_down_mbps": null,
+    "last_failure": null,
+    "last_ping_idle_ms": null,
+    "last_ping_loaded_ms": null,
+    "last_ts": null,
+    "last_up_mbps": null,
+    "outcome": null,
+    "phase": null,
+    "running": false,
+    "running_since": null,
+    "samples": 0,
+    "score": null,
+    "score_at": null,
+    "scored": false,
+    "waiting_for": null
+  },
+  "state": null,
+  "t": null,
+  "update": {
+    "available": false,
+    "checked_ts": null,
+    "latest": null,
+    "updated": null
+  },
+  "v": 1,
+  "verdict": null,
+  "verdict_long": null,
+  "vpn": null
+}

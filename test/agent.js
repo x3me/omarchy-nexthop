@@ -1,0 +1,237 @@
+// agent.js, the plugin's whole knowledge of HopSense's agent, run in node
+// against local-v1's own fixtures (test/fixtures/local-v1, copied from
+// x3me/hopsense at a00c19a, spec/conformance/local-v1: the documents the
+// agent's own tests hold its code to).
+
+const fs = require("fs");
+const path = require("path");
+
+const src = fs.readFileSync(path.join(__dirname, "..", "agent.js"), "utf8");
+const names = [
+  "CONTRACT", "MIN_AGENT", "MAX_LINE", "STALE_AFTER_S", "parseLine", "parseDoc",
+  "versionAtLeast", "exitStatus", "handshake", "isStale", "netState", "isDown",
+  "downSince", "tethered", "meteredCare", "bandLabel", "channelOf", "linkKind",
+  "apNames", "recentPoints", "historyPoints", "appsOf", "socketsOf",
+  "NEXTHOP_MODULES", "defaultsDue", "moduleOf", "retireFacts", "waitWords",
+];
+const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
+
+const FIX = path.join(__dirname, "fixtures", "local-v1");
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), "utf8"));
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+function equal(actual, expected, label) {
+  const got = JSON.stringify(actual);
+  const want = JSON.stringify(expected);
+  if (got !== want) throw new Error(label + ":\n  got  " + got + "\n  want " + want);
+}
+
+// The fixtures' documents carry agent_version "0.1.95", a constant of the
+// agent's own test that built them, while every field the plugin reads
+// arrived in 0.1.96. They are read here as 0.1.96's.
+const live = Object.assign(fixture("live.json"), { agent_version: "0.1.96" });
+const liveVpn = Object.assign(fixture("live-vpn.json"), { agent_version: "0.1.96" });
+const now = live.t + 1;
+
+// ---- lines and documents ------------------------------------------------------
+const line = "live " + JSON.stringify(live);
+equal(A.parseLine(line).key, "live", "a live line parses");
+equal(A.parseLine(line).doc.agent_version, live.agent_version, "its document whole");
+equal(A.parseLine("recent " + JSON.stringify(fixture("recent.json"))).key, "recent", "recent");
+equal(A.parseLine("apps " + JSON.stringify(fixture("apps.json"))).key, "apps", "apps");
+equal(A.parseLine("manifest {}"), null, "a key the stream never prints");
+equal(A.parseLine("live"), null, "no document");
+equal(A.parseLine(" live {}"), null, "no key");
+equal(A.parseLine("live {not json"), null, "not JSON");
+equal(A.parseLine("live []"), null, "not an object");
+equal(A.parseLine("live null"), null, "null");
+equal(A.parseLine("live " + "x".repeat(A.MAX_LINE.live + 1)), null,
+      "longer than the agent's own read of live.json is refused unparsed");
+equal(A.parseLine("recent " + JSON.stringify({ v: 1, pad: "x".repeat(300000) })).key,
+      "recent", "recent may be longer than live");
+equal(A.parseDoc(JSON.stringify(fixture("events.json"))).events.length, 4, "events doc");
+equal(A.parseDoc(JSON.stringify({ v: 2, events: [] })), null, "a version-2 document is not read");
+equal(A.parseDoc(""), null, "empty output");
+equal(A.parseDoc("x".repeat(4194305)), null, "oversized output refused unparsed");
+
+// ---- the handshake --------------------------------------------------------------
+equal(A.versionAtLeast("0.1.96", A.MIN_AGENT), true, "the first agent that fits");
+equal(A.versionAtLeast("0.1.97", A.MIN_AGENT), true, "a later one");
+equal(A.versionAtLeast("0.2.0", A.MIN_AGENT), true, "a later minor");
+equal(A.versionAtLeast("1.0.0", A.MIN_AGENT), true, "a later major");
+equal(A.versionAtLeast("0.1.95", A.MIN_AGENT), false, "0.1.95 has no modules or peak");
+equal(A.versionAtLeast("0.1.100", "0.1.96"), true, "numbers, not strings");
+equal(A.versionAtLeast(null, A.MIN_AGENT), false, "no version is not new enough");
+equal(A.versionAtLeast("dev", A.MIN_AGENT), false, "an unreadable one neither");
+
+equal(A.handshake(live), "ok", "the fixture's agent is measuring");
+equal(A.handshake(liveVpn), "ok", "through a VPN too");
+equal(A.handshake(fixture("live.json")), "update-agent",
+      "the fixture as written names 0.1.95, which the plugin is too new for");
+equal(A.handshake(fixture("live-absent.json")), "not-running", "absent: missing");
+equal(A.handshake(Object.assign(clone(fixture("live-absent.json")), { absent: "refused" })),
+      "not-running", "absent: refused is no reading either");
+equal(A.handshake(Object.assign(clone(live), { agent_version: "0.1.95" })),
+      "update-agent", "too old: Update HopSense");
+equal(A.handshake(Object.assign(clone(live), { v: 2 })), "update-plugin",
+      "a major the plugin does not know: Update the plugin");
+equal(A.handshake(Object.assign(clone(live), { running: false })), "not-running",
+      "a stopped agent's last reading");
+equal(A.handshake(null), "not-running", "nothing yet");
+
+equal(A.exitStatus(127), "missing", "bin/agent found no agent");
+equal(A.exitStatus(2), "update-agent", "no `stream`: 0.1.94 and earlier");
+equal(A.exitStatus(3), "update-plugin", "the agent no longer serves version 1");
+equal(A.exitStatus(0), "", "a stream that ended");
+equal(A.exitStatus(143), "", "one stopped by its reader");
+
+equal(A.isStale(live, now), false, "a second old");
+equal(A.isStale(live, live.t + A.STALE_AFTER_S + 1), true, "past the bound");
+equal(A.isStale(fixture("live-absent.json"), now), true, "no time is stale");
+
+// ---- the state word ------------------------------------------------------------------
+// The fixture has every `since` set at once; each is taken in turn.
+const quiet = clone(live);
+quiet.since = { outage: null, lookups_failing: null, part_unreachable: null, captive: null };
+quiet.internet_blocked = null;
+equal(A.netState(quiet, false), "online", "ok and 91: online");
+equal(A.netState(Object.assign(clone(quiet), { index: 69 }), false), "degraded",
+      "under 70: degraded, as Nexthop always had it");
+equal(A.netState(Object.assign(clone(quiet), { index: null }), false), "online",
+      "a withheld index is not degraded");
+equal(A.netState(quiet, true), "no-agent", "a stale reading is no state");
+equal(A.netState(fixture("live-absent.json"), false), "no-agent", "absent");
+const dns = clone(quiet); dns.since.lookups_failing = live.since.lookups_failing;
+equal(A.netState(dns, false), "dns-failing", "names fail while the legs answer");
+const part = clone(quiet); part.since.part_unreachable = live.since.part_unreachable;
+equal(A.netState(part, false), "part-unreachable", "part of the internet");
+equal(A.netState(Object.assign(clone(quiet), { internet_blocked: "refused" }), false),
+      "blocked", "this computer refuses every internet probe");
+for (const s of ["paused", "no-route", "captive", "local-down", "wan-down", "tunnel-down"])
+  equal(A.netState(Object.assign(clone(quiet), { state: s }), false), s, "the agent's " + s);
+equal(A.netState(Object.assign(clone(quiet), { state: "on-the-moon" }), false),
+      "on-the-moon", "an open state value passes through");
+
+equal(A.isDown("no-route"), true, "no route is down");
+equal(A.isDown("captive"), false, "a sign-in page is not");
+const down = Object.assign(clone(live), { state: "wan-down" });
+equal(A.downSince(down, "wan-down"), live.since.outage, "an outage times from its start");
+equal(A.downSince(dns, "dns-failing"), live.since.lookups_failing, "lookups from theirs");
+equal(A.downSince(quiet, "online"), 0, "nothing to time");
+
+// ---- hotspots ---------------------------------------------------------------------
+const tether = clone(live);
+tether.route.network_kind = "tether";
+tether.settings.metered_checks = false;
+equal(A.tethered(tether), true, "the route says tether");
+equal(A.meteredCare(tether), true, "no checks on it by default");
+tether.settings.metered_checks = true;
+equal(A.meteredCare(tether), false, "unless the person said so");
+equal(A.tethered(live), false, "a home network");
+
+// ---- the Wi-Fi ---------------------------------------------------------------------
+equal([A.bandLabel(live.link.band_mhz), A.channelOf(live.link.band_mhz)],
+      ["5 GHz", 36], "the fixture's 5180 MHz");
+equal([A.bandLabel(2412), A.channelOf(2412)], ["2.4 GHz", 1], "2.4 GHz, channel 1");
+equal([A.bandLabel(2484), A.channelOf(2484)], ["2.4 GHz", 14], "channel 14");
+equal([A.bandLabel(5745), A.channelOf(5745)], ["5 GHz", 149], "this laptop's 5745");
+equal([A.bandLabel(5955), A.channelOf(5955)], ["6 GHz", 1], "6 GHz, channel 1");
+equal([A.bandLabel(5935), A.channelOf(5935)], ["6 GHz", 2], "6 GHz, channel 2");
+equal([A.bandLabel(null), A.channelOf(null)], [null, null], "off Wi-Fi");
+
+const events = fixture("events.json").events;
+const kicked = events.find((e) => e.cause);
+equal(A.linkKind(kicked), "kick", "a roam the access point forced is a kick");
+equal(A.apNames(kicked), { from: "Upstairs hallway", to: null }, "the names it was about");
+equal(A.linkKind(Object.assign(clone(kicked), { cause: { by: "link" } })), "drop",
+      "a lost link this computer gave up is a drop");
+equal(A.linkKind(Object.assign(clone(kicked), { cause: { by: "this-computer" } })), "roam",
+      "moving on by choice is a roam");
+equal(A.linkKind(Object.assign(clone(kicked), { cause: null })), "roam",
+      "a roam with no cause heard stays a roam");
+equal(A.linkKind({ kind: "disassociate", cause: { by: "ap", reason: 8 } }), "kick",
+      "a disassociation the AP sent");
+equal(A.linkKind({ kind: "disassociate", cause: null }), "disassociate", "one nobody explained");
+equal(A.linkKind(events[0]), "outage", "anything else is its own kind");
+
+// ---- the half hour and the history -----------------------------------------------
+const recent = fixture("recent.json");
+equal(A.recentPoints(recent).length, recent.points.length,
+      "the fixture starts with a measured point");
+const lead = clone(recent);
+lead.points.unshift(Object.assign(clone(recent.points[2]), { t: recent.points[0].t - 5 }));
+equal(A.recentPoints(lead).length, recent.points.length,
+      "slots before the first reading are not a gap in anything");
+equal(A.recentPoints(fixture("recent-absent.json")), [], "a refused file");
+
+const hour = fixture("query-hour.json");
+const pts = A.historyPoints(hour);
+equal(Object.keys(pts[0]).sort(),
+      ["internet_ms", "local_ms", "loss_pct", "t", "vpn", "wan_ms"],
+      "rows come out shaped like recent's points");
+equal([pts[0].local_ms, pts[0].internet_ms, pts[0].wan_ms],
+      [hour.rows[0].local.p50_ms, hour.rows[0].internet.p50_ms, hour.rows[0].wan.p50_ms],
+      "each leg's median, unchanged");
+const gappy = clone(fixture("query-minute.json"));
+gappy.rows = [gappy.rows[0], Object.assign(clone(gappy.rows[0]), { t: gappy.rows[0].t + 600 })];
+const broken = A.historyPoints(gappy);
+equal(broken.length, 3, "ten minutes nobody measured is a break");
+equal(broken[1].internet_ms, null, "drawn as one, never as a line across");
+const lossy = clone(gappy);
+lossy.rows[0].local.loss_pct = 0.5;
+lossy.rows[0].internet.loss_pct = 2.0;
+equal(A.historyPoints(lossy)[0].loss_pct, 2.0, "the larger leg's loss");
+lossy.rows[0].local.loss_pct = null;
+lossy.rows[0].internet.loss_pct = null;
+equal(A.historyPoints(lossy)[0].loss_pct, null, "no loss figure is no loss");
+
+// ---- the programs ---------------------------------------------------------------------
+const appsDoc = fixture("apps.json");
+equal(A.appsOf(live, appsDoc), appsDoc.apps, "the apps stream when it is open");
+equal(A.appsOf(live, null), live.modules.apps, "else the copy live carries");
+equal(A.appsOf(fixture("live-absent.json"), null), null, "off");
+equal(A.socketsOf(live, appsDoc).queue_p50_ms, appsDoc.sockets.queue_p50_ms, "sockets");
+equal(A.appsOf(live, Object.assign(clone(appsDoc), { v: 2 })), live.modules.apps,
+      "a document of another version is not read");
+
+// ---- the defaults ------------------------------------------------------------------
+const modules = fixture("modules.json");
+equal(A.NEXTHOP_MODULES, ["apps", "sockets", "peak", "kicks"], "Nexthop's four");
+equal(A.defaultsDue(modules, "0.1.96", "0.1.96"), false,
+      "every one chosen and the version seen: nothing to do");
+equal(A.defaultsDue(modules, "0.1.97", "0.1.96"), true, "a new agent version: once");
+equal(A.defaultsDue(Object.assign(clone(modules), { defaults: null }), "0.1.96", "0.1.96"),
+      true, "never run on this agent");
+const unchosen = clone(modules);
+unchosen.modules[0].state = "off";
+unchosen.modules[0].by = null;
+equal(A.defaultsDue(unchosen, "0.1.96", "0.1.96"), true, "one with no choice yet");
+const theirOff = clone(modules);
+theirOff.modules[0].state = "off";
+theirOff.modules[0].by = "you";
+equal(A.defaultsDue(theirOff, "0.1.96", "0.1.96"), false,
+      "a person's off is a choice: nothing is due");
+const notHere = clone(modules);
+notHere.modules[0].state = "unavailable";
+notHere.modules[0].by = null;
+equal(A.defaultsDue(notHere, "0.1.96", "0.1.96"), false, "one this computer cannot run");
+const serverOff = clone(modules);
+const trace = serverOff.modules.find((m) => m.name === "trace");
+trace.by = null;
+equal(A.defaultsDue(serverOff, "0.1.96", "0.1.96"), false, "a module that is not Nexthop's");
+equal(A.moduleOf(modules, "peak").cost.indexOf("400 MB") >= 0, true, "a module by name");
+equal(A.moduleOf(modules, "nope"), null, "an unknown one");
+
+// ---- the old engine ---------------------------------------------------------------------
+equal(A.retireFacts(""), { stopped: 0, elsewhere: 0, unitOff: false, unitKept: false },
+      "nothing found");
+equal(A.retireFacts("unit-stopped\nstopped 4242\n"),
+      { stopped: 1, elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
+equal(A.retireFacts("unit-off\nelsewhere 7\nunit-kept\n"),
+      { stopped: 0, elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
+equal(A.retireFacts(null).stopped, 0, "no output");
+
+equal(A.waitWords("outage"), "the outage to end", "a wait in words");
+equal(A.waitWords("later-reason"), "later-reason", "an open value as the agent wrote it");
+
+console.log("agent mapping ok");

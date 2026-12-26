@@ -4,6 +4,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "agent.js" as Agent
 
 // Latency in detail: window picker, the two-leg chart at full height, and
 // the per-leg statistics table.
@@ -45,59 +46,27 @@ Column {
   function ms(v) {
     return v === null || v === undefined ? "\u2014" : v.toFixed(1) + " ms"
   }
+  // local-v1 gives loss in percent of what was sent, 0 to 100.
   function pct(v) {
-    return v === null || v === undefined ? "\u2014"
-      : (v * 100).toFixed(2) + " %"
+    return v === null || v === undefined ? "\u2014" : v.toFixed(2) + " %"
   }
 
-  Component.onCompleted: panel.requestTests()
+  // Not ported: Nexthop graded latency under load (bufferbloat, A+ to F)
+  // from its peak test's idle and loaded pings. HopSense's peak test keeps
+  // no round trips, so there is nothing to grade, and the block is gone
+  // rather than asking for a test that would never fill it. "While you
+  // were using it", below, is the agent's own load window.
 
-  // The last peak test that captured latency both ways.
-  readonly property var loadTest: {
-    var tests = panel.testsData && panel.testsData.tests ? panel.testsData.tests : []
-    for (var i = 0; i < tests.length; i++) {
-      var t = tests[i]
-      if (t.kind === "peak" && t.ok && t.ping_idle !== null && t.ping_loaded !== null)
-        return t
-    }
-    return null
-  }
-  // A peak test whose loaded latency came out BELOW its idle latency did
-  // not measure the link under load: a queue cannot make packets arrive
-  // sooner. The old code clamped the difference at zero, which graded that
-  // A+ and handed back the best possible verdict on an unusable
-  // measurement. Withhold it instead — the same wrong-direction rule the
-  // daemon applies to the loaded/idle ratio.
-  readonly property bool loadTestUsable: loadTest
-    && loadTest.ping_idle > 0
-    && loadTest.ping_loaded >= loadTest.ping_idle * 0.95
-
-  readonly property real addedMs: loadTestUsable
-    ? Math.max(0, loadTest.ping_loaded - loadTest.ping_idle) : 0
-  // Waveform's grading of latency added under load.
-  readonly property string bloatGrade: {
-    if (!loadTestUsable) return ""
-    if (addedMs < 5) return "A+"
-    if (addedMs < 30) return "A"
-    if (addedMs < 60) return "B"
-    if (addedMs < 200) return "C"
-    if (addedMs < 400) return "D"
-    return "F"
-  }
-  readonly property color bloatTone: {
-    if (bloatGrade === "A+" || bloatGrade === "A") return panel.okTone
-    if (bloatGrade === "B" || bloatGrade === "C") return panel.warnTone
-    return Commons.Color.urgent
-  }
-
-  // The kernel's timing for the machine's own TCP connections, or null while
-  // too few qualify — the daemon publishes nothing rather than a
+  // The kernel's timing for the machine's own TCP connections, the agent's
+  // `sockets` module: null while the module is off, and its figures null
+  // while fewer than three connections qualify — the agent publishes no
   // distribution drawn from a handful of sockets.
-  readonly property var sockets: panel.live ? panel.live.sockets : null
+  readonly property var sockets: Agent.socketsOf(panel.live, panel.appsData)
+  readonly property bool socketsMeasured: !!(sockets && typeof sockets.rtt_p50_ms === "number")
 
   readonly property string socketsNote: {
-    if (!sockets) return ""
-    var q = sockets.queue_p50
+    if (!socketsMeasured) return ""
+    var q = sockets.queue_p50_ms
     var head = "Measured from your own traffic, no probe. "
     if (q === null || q === undefined) return head
     // Deliberately a claim about the ABSOLUTE delay, not its share of the
@@ -132,11 +101,11 @@ Column {
     return parts.join(" \u00b7 ")
   }
 
-  // The idle/loaded split, published on `lag`. Null until enough probes have
-  // landed on each side of it to be worth comparing.
+  // The idle/loaded split over the agent's load window (`lag.load`). Its
+  // loaded figures are null until ten probes have landed while busy.
   readonly property var underLoad: {
-    var l = panel.live && panel.live.lag ? panel.live.lag : null
-    if (!l || l.loaded_p50 === null || l.loaded_p50 === undefined) return null
+    var l = panel.live && panel.live.lag ? panel.live.lag.load : null
+    if (!l || typeof l.loaded_p50_ms !== "number") return null
     return l
   }
 
@@ -146,10 +115,8 @@ Column {
   readonly property string underLoadSummary: {
     var u = underLoad
     if (!u) return "NOT YET MEASURED"
-    var p50 = u.loaded_p50 !== null && u.loaded_p50 !== undefined
-      ? Math.round(u.loaded_p50) : null
-    var p95 = u.loaded_p95 !== null && u.loaded_p95 !== undefined
-      ? Math.round(u.loaded_p95) : null
+    var p50 = typeof u.loaded_p50_ms === "number" ? Math.round(u.loaded_p50_ms) : null
+    var p95 = typeof u.loaded_p95_ms === "number" ? Math.round(u.loaded_p95_ms) : null
     if (p50 === null) return "NOT YET MEASURED"
     var out = p50 + " MS TYPICAL"
     if (p95 !== null) out += " \u00b7 " + p95 + " WORST"
@@ -160,13 +127,13 @@ Column {
     var u = underLoad
     if (!u) return ""
     var parts = []
-    if (u.loaded_samples !== undefined)
+    if (typeof u.loaded_samples === "number")
       parts.push(u.loaded_samples + " of "
         + (u.loaded_samples + (u.idle_samples || 0)) + " probes landed while "
         + "the link was carrying traffic")
     // Depth is what everyone reports. Duration is what you feel after the
     // download has finished, and it is the half nobody shows.
-    if (u.drain_ms !== null && u.drain_ms !== undefined) {
+    if (typeof u.drain_ms === "number") {
       var secs = (u.drain_ms / 1000).toFixed(1)
       parts.push(u.drain_settled
         ? "the queue drained " + secs + " s after traffic stopped"
@@ -175,13 +142,17 @@ Column {
     return parts.join(". ") + "."
   }
 
+  // 7d is a week of the hours the agent folds and keeps for a year; 6h and
+  // 24h are its minutes.
   readonly property var windows: ["5m", "30m", "6h", "24h", "7d"]
-  property string window: "30m"
+  readonly property string window: panel.latencyWindow
 
-  // 5m/30m paint straight from recent.json; longer windows query history.
+  // 5m/30m paint straight from the stream's half hour; longer windows ask
+  // the history.
   readonly property bool fromRecent: window === "5m" || window === "30m"
 
   onWindowChanged: if (!fromRecent) panel.requestHistory(window)
+  Component.onCompleted: if (!fromRecent) panel.requestHistory(window)
 
   readonly property var chartPoints: {
     if (fromRecent) {
@@ -192,21 +163,11 @@ Column {
       }
       return pts
     }
-    var h = panel.history
-    if (!h || !h.rows || panel.historyWindow !== window) return []
-    return h.rows.map(function(r) {
-      return {
-        t: r.ts,
-        local: r.local_p50,
-        total: (r.local_p50 !== null && r.wan_p50 !== null)
-          ? r.local_p50 + r.wan_p50 : null,
-        loss: ((r.local_loss || 0) + (r.wan_loss || 0)) > 0
-          ? (r.local_loss || 0) + (r.wan_loss || 0) : null,
-        // Stored per row: not null means a tunnel carried some of it (blank
-        // is a mixed hour), and none of that is the ISP line's.
-        vpn: r.vpn !== null && r.vpn !== undefined ? 1 : undefined,
-      }
-    })
+    if (panel.historyWindow !== window) return []
+    // Rows as `recent`-shaped points (agent.js), a break where none was
+    // measured. `vpn` is per row: most of its minutes went through a
+    // tunnel, and none of that is the ISP line's.
+    return Agent.historyPoints(panel.history)
   }
 
   Row {
@@ -240,7 +201,7 @@ Column {
           font.pixelSize: Style.font.caption
         }
         HoverHandler { id: pillHover }
-        TapHandler { onTapped: tab.window = pill.modelData }
+        TapHandler { onTapped: tab.panel.latencyWindow = pill.modelData }
       }
     }
   }
@@ -301,7 +262,7 @@ Column {
 
   PanelSeparator { width: parent.width }
 
-  // Stats table: rows of metric, local, wan — from live.json's 30 s window.
+  // Stats table: rows of metric, local, wan — the agent's live window, 30 s.
   Grid {
     width: parent.width
     columns: 3
@@ -309,8 +270,9 @@ Column {
     rowSpacing: Style.space(6)
 
     readonly property real cell: (width - Style.space(14) * 2) / 3
-    readonly property var local: tab.panel.live ? tab.panel.live.local : null
-    readonly property var wan: tab.panel.live ? tab.panel.live.wan : null
+    readonly property var legs: tab.panel.live && tab.panel.live.legs ? tab.panel.live.legs : null
+    readonly property var local: legs ? legs.local : null
+    readonly property var wan: legs ? legs.wan : null
 
 
     StatHead { width: parent.cell; text: "LAST 30 S" ; horizontalAlignment: Text.AlignLeft }
@@ -318,31 +280,31 @@ Column {
     StatHead { width: parent.cell; text: "WAN LEG" }
 
     StatName { width: parent.cell; text: "median" }
-    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.p50 : null) }
-    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.p50 : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.p50_ms : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.p50_ms : null) }
 
     StatName { width: parent.cell; text: "p95" }
-    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.p95 : null) }
-    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.p95 : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.p95_ms : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.p95_ms : null) }
 
     StatName { width: parent.cell; text: "worst" }
-    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.max : null) }
-    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.max : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.max_ms : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.max_ms : null) }
 
     StatName { width: parent.cell; text: "jitter" }
-    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.jitter : null) }
-    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.jitter : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.local ? parent.local.jitter_ms : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.wan ? parent.wan.jitter_ms : null) }
 
     StatName { width: parent.cell; text: "loss" }
     StatVal {
       width: parent.cell
-      text: tab.pct(parent.local ? parent.local.loss : null)
-      color: parent.local && parent.local.loss > 0 ? tab.panel.warnTone : tab.panel.fg
+      text: tab.pct(parent.local ? parent.local.loss_pct : null)
+      color: parent.local && parent.local.loss_pct > 0 ? tab.panel.warnTone : tab.panel.fg
     }
     StatVal {
       width: parent.cell
-      text: tab.pct(parent.wan ? parent.wan.loss : null)
-      color: parent.wan && parent.wan.loss > 0 ? tab.panel.warnTone : tab.panel.fg
+      text: tab.pct(parent.wan ? parent.wan.loss_pct : null)
+      color: parent.wan && parent.wan.loss_pct > 0 ? tab.panel.warnTone : tab.panel.fg
     }
   }
 
@@ -358,7 +320,7 @@ Column {
   Text {
     textFormat: Text.PlainText
     text: "AS YOUR APPS SEE IT"
-      + (tab.sockets ? " \u00b7 " + tab.sockets.sockets + " CONNECTIONS" : "")
+      + (tab.socketsMeasured ? " \u00b7 " + tab.sockets.sockets + " CONNECTIONS" : "")
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption
@@ -367,11 +329,13 @@ Column {
 
   Text {
     textFormat: Text.PlainText
-    visible: !tab.sockets
+    visible: !tab.socketsMeasured
     width: parent.width
     wrapMode: Text.WordWrap
-    text: "Not enough measured connections yet. This fills in once a few "
-      + "apps are talking over TCP."
+    text: tab.sockets
+      ? "Not enough measured connections yet. This fills in once a few "
+        + "apps are talking over TCP."
+      : "Off. Setup turns on Timing as your apps see it."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption
@@ -379,7 +343,7 @@ Column {
 
   Grid {
     width: parent.width
-    visible: !!tab.sockets
+    visible: tab.socketsMeasured
     columns: 3
     columnSpacing: Style.space(14)
     rowSpacing: Style.space(6)
@@ -393,29 +357,29 @@ Column {
     StatHead { width: parent.cell; text: "WORST" }
 
     StatName { width: parent.cell; text: "round trip" }
-    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p50 : null) }
-    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p95 : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p50_ms : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p95_ms : null) }
 
     StatName { width: parent.cell; text: "path floor" }
-    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.floor_p50 : null) }
+    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.floor_p50_ms : null) }
     StatVal { width: parent.cell; text: "\u2014" }
 
     StatName { width: parent.cell; text: "queueing" }
     StatVal {
       width: parent.cell
-      text: tab.ms(parent.s ? parent.s.queue_p50 : null)
-      color: parent.s && parent.s.queue_p50 > 30 ? tab.panel.warnTone : tab.panel.fg
+      text: tab.ms(parent.s ? parent.s.queue_p50_ms : null)
+      color: parent.s && parent.s.queue_p50_ms > 30 ? tab.panel.warnTone : tab.panel.fg
     }
     StatVal {
       width: parent.cell
-      text: tab.ms(parent.s ? parent.s.queue_p95 : null)
-      color: parent.s && parent.s.queue_p95 > 60 ? tab.panel.warnTone : tab.panel.fg
+      text: tab.ms(parent.s ? parent.s.queue_p95_ms : null)
+      color: parent.s && parent.s.queue_p95_ms > 60 ? tab.panel.warnTone : tab.panel.fg
     }
   }
 
   Text {
     textFormat: Text.PlainText
-    visible: !!tab.sockets
+    visible: tab.socketsMeasured
     width: parent.width
     wrapMode: Text.WordWrap
     text: tab.socketsNote
@@ -500,8 +464,8 @@ Column {
           textFormat: Text.PlainText
           width: Style.space(60)
           horizontalAlignment: Text.AlignRight
-          text: instRow.modelData.p50 !== null && instRow.modelData.p50 !== undefined
-            ? instRow.modelData.p50.toFixed(1) + " ms" : "--"
+          text: typeof instRow.modelData.p50_ms === "number"
+            ? instRow.modelData.p50_ms.toFixed(1) + " ms" : "--"
           color: tab.panel.fg
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -511,10 +475,10 @@ Column {
           width: Style.space(56)
           horizontalAlignment: Text.AlignRight
           text: {
-            var l = instRow.modelData.loss
-            return l !== null && l !== undefined ? (l * 100).toFixed(1) + "%" : "--"
+            var l = instRow.modelData.loss_pct
+            return typeof l === "number" ? l.toFixed(1) + "%" : "--"
           }
-          color: instRow.modelData.loss ? tab.panel.warnTone : tab.panel.dim
+          color: instRow.modelData.loss_pct ? tab.panel.warnTone : tab.panel.dim
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.caption
         }
@@ -546,161 +510,10 @@ Column {
     wrapMode: Text.WordWrap
   }
 
-  PanelSeparator { width: parent.width }
-
-  // ---- latency under load (bufferbloat) -----------------------------------
-  Item {
-    width: parent.width
-    height: loadLabel.implicitHeight
-
-    Text {
-      id: loadLabel
-      textFormat: Text.PlainText
-      text: "LATENCY UNDER LOAD"
-      color: tab.panel.dim
-      font.family: tab.panel.fontFamily
-      font.pixelSize: Style.font.caption
-      font.letterSpacing: 1
-    }
-    Text {
-      textFormat: Text.PlainText
-      anchors.right: parent.right
-      text: tab.loadTestUsable ? "measured during the last peak test" : ""
-      color: tab.panel.dim
-      font.family: tab.panel.fontFamily
-      font.pixelSize: Style.font.caption
-    }
-  }
-
-  PanelSeparator { width: parent.width }
-
-  Text {
-    textFormat: Text.PlainText
-    visible: !tab.loadTestUsable
-    width: parent.width
-    text: tab.loadTest && !tab.loadTestUsable
-      ? "The last peak test read a lower latency under load than at rest, "
-        + "which is not something a busy link can do — so it is not graded. "
-        + "Run another and it should settle."
-      : "No measurement yet — run a peak test and the probes will time the "
-      + "connection while it is saturated."
-    color: tab.panel.dim
-    font.family: tab.panel.fontFamily
-    font.pixelSize: Style.font.bodySmall
-    wrapMode: Text.WordWrap
-  }
-
-  Row {
-    width: parent.width
-    visible: tab.loadTestUsable
-    spacing: Style.space(12)
-
-    Column {
-      width: parent.width - gradeCol.width - Style.space(12)
-      spacing: Style.space(6)
-      anchors.verticalCenter: parent.verticalCenter
-
-      readonly property real scaleMs: tab.loadTest
-        ? Math.max(1, Math.max(tab.loadTest.ping_idle, tab.loadTest.ping_loaded) * 2.2)
-        : 1
-
-      component LoadBar: Row {
-        property string label: ""
-        property var ms: null
-        property color tint: tab.panel.okTone
-        width: parent.width
-        spacing: Style.space(9)
-
-        Text {
-          textFormat: Text.PlainText
-          width: Style.space(44)
-          text: parent.label
-          color: tab.panel.dim
-          font.family: tab.panel.fontFamily
-          font.pixelSize: Style.font.caption
-          anchors.verticalCenter: parent.verticalCenter
-        }
-        Rectangle {
-          width: parent.width - Style.space(44) - Style.space(52) - Style.space(9) * 2
-          height: Style.space(8)
-          color: Qt.rgba(tab.panel.fg.r, tab.panel.fg.g, tab.panel.fg.b, 0.10)
-          anchors.verticalCenter: parent.verticalCenter
-
-          Rectangle {
-            height: parent.height
-            width: parent.width * (parent.parent.ms !== null
-              ? Math.min(1, parent.parent.ms / parent.parent.parent.scaleMs) : 0)
-            color: parent.parent.tint
-          }
-        }
-        Text {
-          textFormat: Text.PlainText
-          width: Style.space(52)
-          horizontalAlignment: Text.AlignRight
-          text: parent.ms !== null ? Math.round(parent.ms) + " ms" : "--"
-          color: tab.panel.fg
-          font.family: tab.panel.fontFamily
-          font.pixelSize: Style.font.bodySmall
-          anchors.verticalCenter: parent.verticalCenter
-        }
-      }
-
-      LoadBar {
-        label: "idle"
-        ms: tab.loadTest ? tab.loadTest.ping_idle : null
-        tint: tab.panel.okTone
-      }
-      LoadBar {
-        label: "loaded"
-        ms: tab.loadTest ? tab.loadTest.ping_loaded : null
-        tint: tab.addedMs < 30 ? tab.panel.okTone : tab.panel.warnTone
-      }
-    }
-
-    Column {
-      id: gradeCol
-      width: Style.space(76)
-      spacing: Style.space(2)
-      anchors.verticalCenter: parent.verticalCenter
-
-      Text {
-        textFormat: Text.PlainText
-        anchors.horizontalCenter: parent.horizontalCenter
-        text: tab.bloatGrade
-        color: tab.bloatTone
-        font.family: tab.panel.fontFamily
-        font.pixelSize: Style.fontPx(1.7)
-        font.weight: Font.Bold
-      }
-      Text {
-        textFormat: Text.PlainText
-        anchors.horizontalCenter: parent.horizontalCenter
-        text: "BUFFERBLOAT"
-        color: tab.panel.dim
-        font.family: tab.panel.fontFamily
-        font.pixelSize: Style.font.caption
-        font.letterSpacing: 1
-      }
-    }
-  }
-
-  Text {
-    textFormat: Text.PlainText
-    visible: tab.loadTestUsable
-    width: parent.width
-    text: "+" + Math.round(tab.addedMs) + " ms added under full load. Below 30 ms "
-      + "a video call stays clean while someone else is downloading."
-    color: tab.panel.dim
-    font.family: tab.panel.fontFamily
-    font.pixelSize: Style.font.caption
-    wrapMode: Text.WordWrap
-  }
-
   // ---- under load, from the traffic you were already sending -------------
-  // The block above needs a peak test. This one needs nothing: every probe
-  // carries whether the link was busy when it landed, so the same samples
-  // answer both "how bad does it get while in use" and "how fast does it
-  // recover" without generating a byte.
+  // This needs no test: every probe carries whether the link was busy when
+  // it landed, so the same samples answer both "how bad does it get while
+  // in use" and "how fast does it recover" without generating a byte.
   PanelSeparator { width: parent.width; visible: !!tab.underLoad }
 
   // Folded shut like the bench above it: adding a table and a note pushed
@@ -755,22 +568,22 @@ Column {
     StatName { width: parent.cell; text: "while busy" }
     StatVal {
       width: parent.cell
-      text: tab.ms(parent.u ? parent.u.loaded_p50 : null)
+      text: tab.ms(parent.u ? parent.u.loaded_p50_ms : null)
     }
     // Scoped to the samples taken under load, so a short burst is not
     // averaged away by the quiet either side of it — which is what the
     // headline 30 s window does to it.
     StatVal {
       width: parent.cell
-      text: tab.ms(parent.u ? parent.u.loaded_p95 : null)
-      color: parent.u && parent.u.loaded_p95 > 100
+      text: tab.ms(parent.u ? parent.u.loaded_p95_ms : null)
+      color: parent.u && parent.u.loaded_p95_ms > 100
         ? tab.panel.warnTone : tab.panel.fg
     }
 
     StatName { width: parent.cell; text: "while quiet" }
     StatVal {
       width: parent.cell
-      text: tab.ms(parent.u ? parent.u.idle_p50 : null)
+      text: tab.ms(parent.u ? parent.u.idle_p50_ms : null)
     }
     StatVal { width: parent.cell; text: "\u2014" }
   }

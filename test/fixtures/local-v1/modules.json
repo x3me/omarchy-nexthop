@@ -1,0 +1,89 @@
+{
+  "defaults": {
+    "at": 1791212176,
+    "by": "nexthop",
+    "line": "Apps, socket timing, the peak test and Wi-Fi drop reasons are on, as in Nexthop.",
+    "told": false
+  },
+  "modules": [
+    {
+      "by": "nexthop",
+      "class": "private",
+      "consent": "It reads the system's table of every TCP connection on this computer, every user's included: bytes sent and received and the round trip. It names the program behind each connection for programs running as you; another user's count as another user's program. Peer addresses are dropped as the table is read. It keeps program names and totals on this computer, in the agent's memory and its reading of now, and writes nothing to the history. One read of the system's table every 3 s while its view is open, and every 30 s otherwise. Nothing from this leaves this computer.",
+      "cost": "One read of the system's table every 3 s while its view is open, and every 30 s otherwise.",
+      "local": true,
+      "name": "apps",
+      "state": "on",
+      "title": "Apps using the network",
+      "upload": "never",
+      "version": 1,
+      "why": null
+    },
+    {
+      "by": "nexthop",
+      "class": "private",
+      "consent": "It reads the same table without the program names: each connection's round trip and lowest round trip, and from those how long data queues. It shows medians over at least three connections, and keeps nothing. The same read as Apps using the network. Nothing from this leaves this computer.",
+      "cost": "The same read as Apps using the network.",
+      "local": true,
+      "name": "sockets",
+      "state": "on",
+      "title": "Timing as your apps see it",
+      "upload": "never",
+      "version": 1,
+      "why": null
+    },
+    {
+      "by": "nexthop",
+      "class": "data",
+      "consent": "It runs only when you press for it, to speed.cloudflare.com, and never on a metered link or a phone's hotspot. It keeps each test's figures in the history. Up to 400 MB down and 200 MB up a press, three presses an hour and 1.5 GB a day. Nothing leaves this computer unless it is connected to a service that asks for it, and you agree.",
+      "cost": "Up to 400 MB down and 200 MB up a press, three presses an hour and 1.5 GB a day.",
+      "local": true,
+      "name": "peak",
+      "state": "on",
+      "title": "Peak speed test",
+      "upload": "asked",
+      "version": 1,
+      "why": null
+    },
+    {
+      "by": "nexthop",
+      "class": "light",
+      "consent": "It reads the Wi-Fi disconnection notices the system sends to this computer: who sent them (the access point or this computer) and the reason code. It keeps the reason on the event, and never the access point's address. One subscription to the system's Wi-Fi notices, and no wakeups while the Wi-Fi is quiet. Nothing leaves this computer unless it is connected to a service that asks for it, and you agree.",
+      "cost": "One subscription to the system's Wi-Fi notices, and no wakeups while the Wi-Fi is quiet.",
+      "local": true,
+      "name": "kicks",
+      "state": "on",
+      "title": "Why Wi-Fi dropped",
+      "upload": "asked",
+      "version": 1,
+      "why": null
+    },
+    {
+      "by": "server",
+      "class": "data",
+      "consent": "Your provider sets when it runs: timed downloads and uploads to speed.cloudflare.com, on a server install only. It keeps the day's data spent. At most what your provider sets, up to 1 GB a run and 10 GB a day. Nothing leaves this computer unless it is connected to a service that asks for it, and you agree.",
+      "cost": "At most what your provider sets, up to 1 GB a run and 10 GB a day.",
+      "local": false,
+      "name": "capacity",
+      "state": "on",
+      "title": "Line capacity test",
+      "upload": "asked",
+      "version": 3,
+      "why": null
+    },
+    {
+      "by": "you",
+      "class": "light",
+      "consent": "Your provider sets how often it runs: the path to the internet destinations this computer already measures, hop by hop, on a server install only. It keeps the last path to each. A few kilobytes a trace. Nothing leaves this computer unless it is connected to a service that asks for it, and you agree.",
+      "cost": "A few kilobytes a trace.",
+      "local": false,
+      "name": "trace",
+      "state": "off",
+      "title": "Path to the internet",
+      "upload": "asked",
+      "version": 1,
+      "why": null
+    }
+  ],
+  "v": 1
+}

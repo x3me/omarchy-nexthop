@@ -1,0 +1,108 @@
+// What the repository must hold to stay listable, checked mechanically.
+//
+// - The manifest: its widget's `defaults` are exactly its `schema` keys,
+//   each schema entry's own default, so a setting cannot be documented and
+//   unset or set and undocumented.
+// - The marketplace's Automated Security Baseline: no download piped into a
+//   shell, no unpinned Rust install from a git URL or other remote git
+//   execution, no wildcard passwordless privilege rule, and no PID file in
+//   the shared temporary folder for privileged control. This plugin goes
+//   further and carries no download tool, no privilege escalation, no temporary-folder path
+//   and no Rust installer at all, not even as text (the marketplace's own
+//   scanner reads comments too): the agent it reads is installed from
+//   HopSense's own page, which this plugin links to and never runs.
+// - No compiled artefact and no Python: the plugin is QML, plain JS and
+//   POSIX sh scripts a reviewer reads whole.
+
+const fs = require("fs");
+const path = require("path");
+
+const REPO = path.join(__dirname, "..");
+const problems = [];
+
+// ---- the manifest ----------------------------------------------------------
+const m = JSON.parse(fs.readFileSync(path.join(REPO, "manifest.json"), "utf8"));
+const bw = m.barWidget;
+const schemaKeys = bw.schema.map((e) => e.key);
+const defaultKeys = Object.keys(bw.defaults);
+if (JSON.stringify(schemaKeys.slice().sort()) !== JSON.stringify(defaultKeys.slice().sort()))
+  problems.push(`manifest: defaults ${defaultKeys} are not the schema's keys ${schemaKeys}`);
+for (const e of bw.schema) {
+  if (JSON.stringify(bw.defaults[e.key]) !== JSON.stringify(e.defaultValue))
+    problems.push(`manifest: ${e.key}'s default differs from its schema entry`);
+  if (/^[A-Z]/.test(e.key))
+    problems.push(`manifest: ${e.key} starts with a capital, which kills a QML plugin`);
+}
+if (!/^\d+\.\d+\.\d+$/.test(m.version)) problems.push(`manifest: version ${m.version}`);
+for (const k of ["barWidget", "service"]) {
+  const ep = m.entryPoints[k];
+  if (!ep || !fs.existsSync(path.join(REPO, ep))) problems.push(`manifest: no entry point for ${k}`);
+}
+
+// ---- the tree ----------------------------------------------------------------
+function walk(dir, out) {
+  for (const f of fs.readdirSync(dir)) {
+    if (f === ".git" || f === "notes" || f === "node_modules") continue;
+    const p = path.join(dir, f);
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) problems.push(`tree: ${path.relative(REPO, p)} is a symlink`);
+    else if (st.isDirectory()) walk(p, out);
+    else out.push(p);
+  }
+  return out;
+}
+const files = walk(REPO, []);
+const tracked = files.filter((p) => {
+  const rel = path.relative(REPO, p);
+  // The maintainer's notebook and the design sketches are not shipped.
+  return !rel.startsWith("design/") && rel !== "CLAUDE.local.md";
+});
+
+const TEXT = /\.(qml|js|json|md|yml|yaml|txt|csv)$|\.sh$/;
+// This file names the patterns it looks for, and is the one place allowed
+// to; they are built from parts so that a plain grep of the tree for any of
+// them finds nothing at all, this file included.
+const SELF = path.relative(REPO, __filename);
+const W = (...parts) => parts.join("");
+const BASELINE = [
+  [new RegExp("\\b(" + W("cu", "rl") + "|" + W("wg", "et") + ")\\b"), "a download tool"],
+  [new RegExp("\\|\\s*(" + W("su", "do") + "\\s+)?(ba|z|da)?" + W("s", "h") + "\\b"), "a pipe into a shell"],
+  [new RegExp("\\b" + W("su", "do") + "\\b"), "privilege escalation"],
+  [new RegExp("\\b" + W("NOPASS", "WD") + "\\b"), "a passwordless privilege rule"],
+  [new RegExp("\\b" + W("car", "go") + "\\s+" + W("ins", "tall") + "\\b"), "a Rust installer"],
+  [new RegExp("/" + W("t", "mp") + "/"), "a temporary-folder path"],
+  [new RegExp("/[\\w.-]+\\." + W("p", "id") + "\\b"), "a PID file"],
+];
+let scanned = 0;
+for (const p of tracked) {
+  const rel = path.relative(REPO, p);
+  if (rel.startsWith("bin/") || TEXT.test(p)) {
+    if (rel === SELF) continue;
+    const text = fs.readFileSync(p, "utf8");
+    scanned++;
+    for (const [re, what] of BASELINE) {
+      const hit = re.exec(text);
+      if (hit) {
+        const line = text.slice(0, hit.index).split("\n").length;
+        problems.push(`${rel}:${line}: ${what} (${hit[0].trim()})`);
+      }
+    }
+  }
+  if (/\.(py|pyc|so|o|a|bin|exe|elf)$/.test(p) || /__pycache__/.test(p))
+    problems.push(`tree: ${rel} is Python or a compiled artefact`);
+}
+// Every script is plain POSIX sh a reviewer can read whole.
+for (const f of fs.readdirSync(path.join(REPO, "bin"))) {
+  const head = fs.readFileSync(path.join(REPO, "bin", f), "utf8").split("\n")[0];
+  if (head !== "#!/bin/sh") problems.push(`bin/${f}: not a /bin/sh script (${head})`);
+}
+
+if (scanned < 20) {
+  console.error(`only ${scanned} files scanned; the walk is broken`);
+  process.exit(1);
+}
+if (problems.length) {
+  for (const p of problems) console.error(p);
+  process.exit(1);
+}
+console.log(`repository ok — manifest consistent, ${scanned} files clear of the security baseline's patterns`);

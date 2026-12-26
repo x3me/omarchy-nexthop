@@ -1,0 +1,338 @@
+{
+  "absent": null,
+  "agent_version": "0.1.95",
+  "band": "excellent",
+  "blocked": [
+    {
+      "key": "icmp-google",
+      "reason": "Operation not permitted",
+      "since": 1791215476.0,
+      "target": "198.51.100.8"
+    }
+  ],
+  "enrolled": true,
+  "index": 91,
+  "instruments": [
+    {
+      "active": true,
+      "count": 118,
+      "jitter_ms": 1.1,
+      "key": "icmp-anchor",
+      "kind": "icmp",
+      "loss_pct": 0.5,
+      "p50_ms": 8.2,
+      "p95_ms": 12.1,
+      "quarantined": false,
+      "target": "198.51.100.7"
+    },
+    {
+      "active": false,
+      "count": 118,
+      "jitter_ms": 1.1,
+      "key": "tcp-google",
+      "kind": "tcp",
+      "loss_pct": 0.5,
+      "p50_ms": 8.2,
+      "p95_ms": 12.1,
+      "quarantined": true,
+      "target": "198.51.100.7"
+    }
+  ],
+  "internet_blocked": "Every internet probe is refused",
+  "lag": {
+    "best_ms": 9.0,
+    "icmp_ms": 11.0,
+    "inflation": 1.1,
+    "load": {
+      "added_ms": 13.3,
+      "drain_ms": 1500.0,
+      "drain_settled": true,
+      "idle_p50_ms": 8.4,
+      "idle_samples": 412,
+      "loaded_p50_ms": 21.7,
+      "loaded_p95_ms": 48.2,
+      "loaded_samples": 96,
+      "window_s": 300.0
+    },
+    "now_ms": 11.9,
+    "pressure": {
+      "queue_ms": 1.2,
+      "source": "probes",
+      "state": "clear"
+    },
+    "scored_ms": 14.1,
+    "typical_ms": 12.0,
+    "worst_ms": 30.0
+  },
+  "legs": {
+    "beyond": null,
+    "edge": {
+      "count": 120,
+      "jitter_ms": 1.5,
+      "last_ms": 5.0,
+      "loss_pct": 0.0,
+      "max_ms": 13.0,
+      "p50_ms": 5.0,
+      "p75_ms": 6.5,
+      "p95_ms": 8.0
+    },
+    "internet": {
+      "count": 120,
+      "jitter_ms": 1.5,
+      "last_ms": 8.2,
+      "loss_pct": 1.0,
+      "max_ms": 17.1,
+      "p50_ms": 8.2,
+      "p75_ms": 10.15,
+      "p95_ms": 12.1
+    },
+    "isp": null,
+    "local": {
+      "count": 120,
+      "jitter_ms": 1.5,
+      "last_ms": 2.4,
+      "loss_pct": 0.0,
+      "max_ms": 14.2,
+      "p50_ms": 2.4,
+      "p75_ms": 5.8,
+      "p95_ms": 9.2
+    },
+    "wan": {
+      "count": 120,
+      "jitter_ms": 1.5,
+      "last_ms": 4.1,
+      "loss_pct": 0.0,
+      "max_ms": 11.6,
+      "p50_ms": 4.1,
+      "p75_ms": 5.35,
+      "p95_ms": 6.6
+    }
+  },
+  "link": {
+    "ap_name": "Upstairs hallway",
+    "band_mhz": 5180,
+    "kind": "wifi",
+    "noise_dbm": -92,
+    "retry_pct": 2.5,
+    "rx_rate_mbps": 780,
+    "signal_dbm": -58,
+    "ssid": "HomeNet-5G",
+    "standard": "802.11ax",
+    "station": {
+      "beacon_loss": 3,
+      "read_ts": 1791215736.0,
+      "tx_failed": 214,
+      "tx_packets": 1204311,
+      "tx_retries": 61877
+    },
+    "tx_rate_mbps": 866,
+    "width_mhz": 80
+  },
+  "loaded": false,
+  "local_loss": {
+    "anchor_pct": 0.51,
+    "band": "ok",
+    "loss_pct": 0.42,
+    "minutes": 10,
+    "router_pct": 0.42
+  },
+  "lookups_cause": {
+    "at": 1791215716.0,
+    "cause": "silent",
+    "tunnel": "wg0",
+    "whose": "router"
+  },
+  "modules": {
+    "apps": {
+      "interval_s": 3.0,
+      "other": {
+        "down_bytes_per_s": 340000.0,
+        "up_bytes_per_s": 12000.0
+      },
+      "since": 1791215176.0,
+      "t": 1791215775.0,
+      "top": [
+        {
+          "conns": 14,
+          "down_bytes_per_s": 1250000.0,
+          "down_total_bytes": 412000000,
+          "hist": [
+            [
+              1791215772.0,
+              900000.0,
+              20000.0
+            ],
+            [
+              1791215775.0,
+              1250000.0,
+              31000.0
+            ]
+          ],
+          "name": "firefox",
+          "other_user": false,
+          "queue_ms": 3.1,
+          "rtt_ms": 23.4,
+          "up_bytes_per_s": 31000.0,
+          "up_total_bytes": 9800000
+        },
+        {
+          "conns": 2,
+          "down_bytes_per_s": 0.0,
+          "down_total_bytes": 51000,
+          "hist": [
+            [
+              1791215772.0,
+              0.0,
+              0.0
+            ],
+            [
+              1791215775.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "name": null,
+          "other_user": true,
+          "queue_ms": null,
+          "rtt_ms": null,
+          "up_bytes_per_s": 0.0,
+          "up_total_bytes": 12000
+        }
+      ],
+      "truncated": false
+    },
+    "peak": {
+      "asked": 1791215761,
+      "last_down_mbps": 243.6,
+      "last_failure": null,
+      "last_ts": 1791212176,
+      "last_up_mbps": 38.2,
+      "outcome": {
+        "asked": 1791212156,
+        "at": 1791212178,
+        "cap": null,
+        "id": "0123456789abcdef",
+        "message": "Peak: 244 Mbit/s down · 38.2 up",
+        "result": "ok"
+      },
+      "phase": "upload",
+      "running": true,
+      "waiting_for": null
+    },
+    "sockets": {
+      "floor_p50_ms": 19.8,
+      "queue_p50_ms": 2.9,
+      "queue_p95_ms": 31.0,
+      "rejected": 2,
+      "resent_sockets": 3,
+      "rtt_p50_ms": 24.1,
+      "rtt_p95_ms": 182.5,
+      "sockets": 11,
+      "t": 1791215775.0
+    }
+  },
+  "observed": {
+    "quic-anchor": {
+      "count": 120,
+      "jitter_ms": 1.5,
+      "last_ms": 9.0,
+      "loss_pct": 0.0,
+      "max_ms": 19.0,
+      "p50_ms": 9.0,
+      "p75_ms": 11.5,
+      "p95_ms": 14.0
+    }
+  },
+  "paused": false,
+  "pillars": {
+    "reliability": 100.0,
+    "responsiveness": 96.0,
+    "speed": 93.0
+  },
+  "public": {
+    "address": "203.0.113.45",
+    "country": "BG",
+    "family": "ipv4"
+  },
+  "rates": {
+    "down_bytes_per_s": 125000.0,
+    "down_packets_per_s": 90.0,
+    "up_bytes_per_s": 12500.0,
+    "up_packets_per_s": 40.0
+  },
+  "reach": {
+    "captive": false,
+    "checked_ts": 1791215656,
+    "verdict": "open"
+  },
+  "route": {
+    "fingerprint": "5d1f0c2a9b7e4411",
+    "gateway": "192.168.1.1",
+    "iface": "wlan0",
+    "kind": "wifi",
+    "network_kind": "private"
+  },
+  "router_blocked": "The router's probe is refused",
+  "router_unprobed": true,
+  "running": true,
+  "settings": {
+    "check_every_min": 180,
+    "check_interval_min": 180,
+    "check_max_bytes": 44000000,
+    "metered_checks": false,
+    "plan_down_mbps": 300.0,
+    "plan_up_mbps": 50.0
+  },
+  "since": {
+    "captive": 1791215626.0,
+    "lookups_failing": 1791215686.0,
+    "outage": 1791215746.0,
+    "part_unreachable": 1791215656.0
+  },
+  "speed": {
+    "asked": 1791215766.0,
+    "baseline_down_mbps": 300.0,
+    "last_down_mbps": 290.0,
+    "last_failure": "up:timeout",
+    "last_ping_idle_ms": 8.0,
+    "last_ping_loaded_ms": 30.0,
+    "last_ts": 1791213976,
+    "last_up_mbps": 48.0,
+    "outcome": {
+      "asked": 1791208576.0,
+      "at": 1791208586.0,
+      "result": "ok"
+    },
+    "phase": "download",
+    "running": true,
+    "running_since": 1791215772.0,
+    "samples": 3,
+    "score": 93.0,
+    "score_at": 1791213976.0,
+    "scored": true,
+    "waiting_for": "settling"
+  },
+  "state": "ok",
+  "t": 1791215775.0,
+  "update": {
+    "available": true,
+    "checked_ts": 1791212176,
+    "latest": "0.1.96",
+    "updated": "Updated to 0.1.95"
+  },
+  "v": 1,
+  "verdict": "Your connection is fine",
+  "verdict_long": "Your connection is fine · 91",
+  "vpn": {
+    "country": "DE",
+    "exit": "FRA",
+    "iface": "wg0",
+    "probed": 2,
+    "scope": "partial",
+    "since": 1791215176,
+    "type": "wireguard",
+    "via": [
+      "icmp-anchor"
+    ]
+  }
+}
