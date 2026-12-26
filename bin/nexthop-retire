@@ -1,0 +1,129 @@
+#!/bin/sh
+# Stop Nexthop's old engine, nexthopd, now that this plugin no longer carries
+# it: usage `nexthop-retire <plugin folder>`.
+#
+# Until 0.2.74 the plugin ran a Python daemon, nexthopd, from its own folder:
+# spawned by the shell's service, or by an optional systemd user unit the
+# README showed how to install. From 0.3.0 HopSense's agent measures, and
+# the Python files are gone from the folder, so a nexthopd still running is
+# old code holding the old probes open, measuring twice.
+#
+# Authorised by identity, never by name (the plugin's security doctrine,
+# invariant 5): a process is stopped only when all of these hold, each read
+# from /proc and none of them a name match:
+#   - it belongs to this user;
+#   - its argv is exactly a python interpreter, `-m`, `nexthopd`: three
+#     arguments, none with a newline in it;
+#   - its working folder is this plugin's folder, as the service and the
+#     unit both started it (`cd "$1" && exec python3 -m nexthopd`,
+#     `WorkingDirectory=`), so a nexthopd someone runs from a checkout of
+#     their own is left alone and only named;
+#   - its start time is the same just before the signal as when it was
+#     checked, so a pid recycled in between is never signalled.
+# The unit is turned off only when its WorkingDirectory is this folder and
+# its ExecStart is that same argv; any other nexthopd.service is named and
+# left alone.
+#
+# Prints one line per fact (agent.js `retireFacts` reads them):
+#   stopped <pid> | elsewhere <pid> | unit-stopped | unit-off | unit-kept
+# Safe to run any number of times, by several callers at once: what is
+# already stopped is not found again. Exit 2 for a usage error, else 0.
+
+set -u
+
+[ $# -eq 1 ] || { echo "usage: nexthop-retire <plugin folder>" >&2; exit 2; }
+here=$(cd "$1" 2>/dev/null && pwd -P) || { echo "no such folder: $1" >&2; exit 2; }
+me=$(id -u)
+
+# Is this word a python interpreter, as argv[0] names one?
+is_python() {
+  case ${1##*/} in
+    python|python3|python3.[0-9]|python3.[0-9][0-9]) return 0 ;;
+  esac
+  return 1
+}
+
+# Exactly `<python> -m nexthopd`, read from a /proc/<pid>/cmdline: three
+# arguments, each ended by a NUL, no newline anywhere (so the first line is
+# the whole of argv[0]), the last two exactly `-m` and `nexthopd`, and
+# nothing past what was read.
+nexthopd_cmdline() {
+  f=$1
+  [ "$(head -c 4097 "$f" 2>/dev/null | wc -c)" -le 4096 ] || return 1
+  [ "$(head -c 4096 "$f" 2>/dev/null | tr -cd '\000' | wc -c)" -eq 3 ] || return 1
+  [ "$(head -c 4096 "$f" 2>/dev/null | tr -cd '\n' | wc -c)" -eq 0 ] || return 1
+  tail=$(head -c 4096 "$f" 2>/dev/null | tail -c 13 | od -An -c | tr -d ' \n')
+  [ "$tail" = '\0-m\0nexthopd\0' ] || return 1
+  is_python "$(head -c 4096 "$f" 2>/dev/null | tr '\000' '\n' | head -n 1)"
+}
+
+# The same argv as systemd prints a unit's ExecStart (`argv[]=a b c`):
+# exactly three words, so a path with a space in it is not this one.
+nexthopd_execstart() {
+  set -f
+  # shellcheck disable=SC2086
+  set -- $1
+  set +f
+  [ $# -eq 3 ] && is_python "$1" && [ "$2" = "-m" ] && [ "$3" = "nexthopd" ]
+}
+
+# Field 22 of /proc/<pid>/stat, the start time in clock ticks: counted after
+# the last ')', since the command name before it may hold spaces.
+start_ticks() {
+  head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f20
+}
+
+# ---- the systemd user unit -------------------------------------------------
+# First, so that stopping it takes its process with it and Restart=always
+# does not start it again under us.
+if command -v systemctl >/dev/null 2>&1; then
+  show=$(systemctl --user show nexthopd.service \
+           -p LoadState -p ActiveState -p UnitFileState \
+           -p WorkingDirectory -p ExecStart 2>/dev/null | head -c 16384)
+  load=$(printf '%s\n' "$show" | sed -n 's/^LoadState=//p')
+  if [ "$load" = "loaded" ]; then
+    wd=$(printf '%s\n' "$show" | sed -n 's/^WorkingDirectory=//p')
+    argv=$(printf '%s\n' "$show" | sed -n 's/^ExecStart=.*argv\[\]=\([^;]*\) ;.*/\1/p')
+    wd_real=$(cd "$wd" 2>/dev/null && pwd -P) || wd_real=""
+    if [ -n "$wd_real" ] && [ "$wd_real" = "$here" ] && nexthopd_execstart "$argv"; then
+      active=$(printf '%s\n' "$show" | sed -n 's/^ActiveState=//p')
+      enabled=$(printf '%s\n' "$show" | sed -n 's/^UnitFileState=//p')
+      case "$active:$enabled" in
+        inactive:disabled|failed:disabled|inactive:|failed:)
+          echo "unit-off" ;;
+        *)
+          if systemctl --user disable --now nexthopd.service >/dev/null 2>&1; then
+            echo "unit-stopped"
+          else
+            echo "unit-kept"
+          fi ;;
+      esac
+    else
+      echo "unit-kept"
+    fi
+  fi
+fi
+
+# ---- the processes ----------------------------------------------------------
+# One grep over every command line finds the few with an argument that is
+# exactly `nexthopd`; only those are looked at closely, so a desktop's few
+# hundred processes cost one process here, not a dozen each.
+candidates=$(grep -lsxzF -- nexthopd /proc/[0-9]*/cmdline 2>/dev/null)
+for f in $candidates; do
+  p=${f%/cmdline}
+  pid=${p#/proc/}
+  case $pid in ''|*[!0-9]*) continue ;; esac
+  [ "$pid" = "$$" ] && continue
+  [ "$(stat -c %u "$p" 2>/dev/null)" = "$me" ] || continue
+  nexthopd_cmdline "$p/cmdline" || continue
+  ticks=$(start_ticks "$pid")
+  [ -n "$ticks" ] || continue
+  cwd=$(readlink "$p/cwd" 2>/dev/null) || continue
+  if [ "$cwd" != "$here" ]; then
+    echo "elsewhere $pid"
+    continue
+  fi
+  [ "$(start_ticks "$pid")" = "$ticks" ] || continue
+  kill -TERM "$pid" 2>/dev/null && echo "stopped $pid"
+done
+exit 0
