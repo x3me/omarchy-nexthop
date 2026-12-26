@@ -220,6 +220,7 @@ Column {
   }
 
   LegChart {
+    id: latencyChart
     width: parent.width
     height: Style.space(140)
     points: tab.chartPoints
@@ -239,10 +240,19 @@ Column {
     component LegendEntry: Row {
       property color tint: "white"
       property string label: ""
+      // `steps`: the loss ticks' four steps (LossSwatch), not one swatch.
+      property bool steps: false
+      property var fills: null
       spacing: Style.space(6)
       Rectangle {
+        visible: !parent.steps
         width: Style.space(10); height: 2
         color: parent.tint
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      LossSwatch {
+        visible: parent.steps
+        fills: parent.fills
         anchors.verticalCenter: parent.verticalCenter
       }
       Text {
@@ -265,6 +275,7 @@ Column {
       }
     }
     LegendEntry { tint: tab.panel.dim; label: "local leg (you → router)" }
+    LegendEntry { label: "packet loss"; steps: true; fills: latencyChart.lossFills }
   }
 
   PanelSeparator { width: parent.width }

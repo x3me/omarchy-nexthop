@@ -4,9 +4,11 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import "readout.js" as Readout
+import "loss.js" as Loss
 
 // The two-leg latency chart: local leg as a dim band from the baseline, wan
-// leg stacked on top in the accent colour, loss as ticks along the floor.
+// leg stacked on top in the accent colour, loss as ticks along the floor in
+// HopSense's four steps of one red (loss.js).
 // Stacking is the point — the top line is the latency you feel, and the
 // split says which side of the router owns it.
 //
@@ -26,7 +28,10 @@ Canvas {
   property color wanColor: Commons.Color.accent
   property color tunnelColor: "#bb9af7"
   property color localColor: Commons.Color.muted
+  // The loss ticks' one hue, and the surface the steps are lit against.
   property color lossColor: Commons.Color.urgent
+  property color surfaceColor: readoutBg
+  readonly property var lossFills: Loss.lossFills(lossColor, surfaceColor)
   property color axisColor: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g,
                                     Commons.Color.popups.text.b, 0.15)
   property real minScaleMs: 20
@@ -51,6 +56,7 @@ Canvas {
   onWidthChanged: requestPaint()
   onHeightChanged: requestPaint()
   onWanColorChanged: requestPaint()
+  onLossFillsChanged: requestPaint()
   onHoverXChanged: requestPaint()
 
   HoverHandler {
@@ -163,10 +169,12 @@ Canvas {
       line(r, localColor, 1)
     }
 
-    ctx.fillStyle = lossColor
+    // Every point with a loss keeps its tick; the step says how much.
     for (i = 0; i < pts.length; i++) {
-      if (typeof pts[i].loss_pct === "number" && pts[i].loss_pct > 0)
-        ctx.fillRect(xAt(pts[i].t) - 1, bottom - 8, 2, 8)
+      var step = Loss.lossStep(pts[i].loss_pct)
+      if (step === null || step === "none") continue
+      ctx.fillStyle = lossFills[step]
+      ctx.fillRect(xAt(pts[i].t) - 1, bottom - 8, 2, 8)
     }
 
     // Hover crosshair: nearest sample by time, values in a readout box.
@@ -202,8 +210,7 @@ Canvas {
           parts.push("no data")
         }
         if (typeof best.loss_pct === "number" && best.loss_pct > 0)
-          parts.push("loss " + (best.loss_pct < 1 ? best.loss_pct.toFixed(1)
-                                : Math.round(best.loss_pct)) + "%")
+          parts.push(Loss.lossWords(best.loss_pct))
         var label = parts.join("  ·  ")
 
         Readout.draw(ctx, fontFamily, label, cx, width,

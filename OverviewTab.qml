@@ -321,6 +321,7 @@ Column {
   }
 
   LegChart {
+    id: overviewChart
     width: parent.width
     height: Style.space(96)
     points: tab.panel.recentPoints
@@ -336,12 +337,20 @@ Column {
     component LegendEntry: Row {
       property color tint: "white"
       property string label: ""
-      property bool tick: false
+      // `steps`: the loss ticks' four steps (LossSwatch), not one swatch.
+      property bool steps: false
+      property var fills: null
       spacing: Style.space(6)
       Rectangle {
-        width: parent.tick ? 2 : Style.space(10)
-        height: parent.tick ? Style.space(8) : 2
+        visible: !parent.steps
+        width: Style.space(10)
+        height: 2
         color: parent.tint
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      LossSwatch {
+        visible: parent.steps
+        fills: parent.fills
         anchors.verticalCenter: parent.verticalCenter
       }
       Text {
@@ -357,7 +366,7 @@ Column {
     LegendEntry { tint: Commons.Color.accent; label: "wan leg" }
     LegendEntry { tint: "#bb9af7"; label: "tunnel"; visible: tab.tunnelInView }
     LegendEntry { tint: tab.panel.dim; label: "local leg" }
-    LegendEntry { tint: Commons.Color.urgent; label: "packet loss"; tick: true }
+    LegendEntry { label: "packet loss"; steps: true; fills: overviewChart.lossFills }
   }
 
   PanelSeparator { width: parent.width }

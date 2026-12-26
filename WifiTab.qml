@@ -32,6 +32,24 @@ Column {
     return "for " + Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
+  // "29 of 48 M": failed sends out of the frames sent since association;
+  // the bare count where the driver gives no frames-sent figure (the note
+  // under the row says so).
+  function failedWords(st) {
+    if (!st || typeof st.tx_failed !== "number") return "--"
+    if (typeof st.tx_packets !== "number" || st.tx_packets <= 0) return String(st.tx_failed)
+    return st.tx_failed + " of " + compactCount(st.tx_packets)
+  }
+  function compactCount(n) {
+    function short(v) { return v < 10 ? (Math.round(v * 10) / 10).toString() : Math.round(v).toString() }
+    if (n >= 1e9) return short(n / 1e9) + " G"
+    if (n >= 1e6) return short(n / 1e6) + " M"
+    if (n >= 1e3) return short(n / 1e3) + " K"
+    return String(n)
+  }
+  readonly property bool failedBare: !!station && typeof station.tx_failed === "number"
+    && !(typeof station.tx_packets === "number" && station.tx_packets > 0)
+
   readonly property var linkEvents: {
     var all = panel.eventsData && panel.eventsData.events
       ? panel.eventsData.events : []
@@ -483,12 +501,16 @@ Column {
         property string display: "--"
         property real frac: 0        // 0..1 meter fill
         property bool bad: false
+        // A figure with no measured threshold behind it: the plain text
+        // colour, and no meter that would imply a scale.
+        property bool judged: true
         spacing: Style.space(4)
         Text {
           textFormat: Text.PlainText
           text: parent.display
           // No figure is no verdict: "--" in the good colour read as fine.
           color: parent.display === "--" ? tab.panel.dim
+            : !parent.judged ? tab.panel.fg
             : (parent.bad ? tab.panel.warnTone : tab.panel.okTone)
           font.family: tab.panel.fontFamily
           font.pixelSize: Style.font.heading
@@ -505,6 +527,7 @@ Column {
         Rectangle {
           width: parent.width
           height: Math.max(2, Style.space(3))
+          opacity: parent.judged ? 1 : 0
           color: Qt.rgba(tab.panel.fg.r, tab.panel.fg.g, tab.panel.fg.b, 0.12)
           Rectangle {
             height: parent.height
@@ -529,14 +552,14 @@ Column {
         frac: typeof parent.retryPct === "number" ? parent.retryPct / 10 : 0
         bad: typeof parent.retryPct === "number" && parent.retryPct > 5
       }
+      // Failed sends as a share of the frames sent, plain: no threshold
+      // for it has been measured (the amber at more than 10, on a count
+      // since association, called 29 of 48 million frames a warning).
       AirStat {
         width: parent.cell
         label: "TX FAILED"
-        display: tab.station && typeof tab.station.tx_failed === "number"
-          ? String(tab.station.tx_failed) : "--"
-        frac: tab.station && typeof tab.station.tx_failed === "number"
-          ? tab.station.tx_failed / 50 : 0
-        bad: !!tab.station && tab.station.tx_failed > 10
+        judged: false
+        display: tab.failedWords(tab.station)
       }
       AirStat {
         width: parent.cell
@@ -554,6 +577,7 @@ Column {
       width: parent.width
       text: "Counters since association. Retries mean a noisy channel; failures mean "
         + "frames given up on; beacon loss means the router's heartbeat went missing."
+        + (tab.failedBare ? " This driver counts no frames sent, so failures are a bare count." : "")
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption

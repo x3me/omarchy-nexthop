@@ -57,6 +57,10 @@ BarWidget {
     return a
   }
   onStreamArgsChanged: restartStream()
+  // The apps document is the Apps tab's: once the stream stops carrying it,
+  // the last one is stale, and its socket timing would stand in for live's
+  // on the Latency tab (agent.js socketsOf prefers it).
+  onWantAppsChanged: if (!wantApps) appsData = null
 
   property bool restarting: false
   property int failures: 0

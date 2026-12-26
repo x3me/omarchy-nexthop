@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls as QQC
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -123,6 +124,18 @@ Panel {
   readonly property var tabNames: ["Overview", "Latency", "Speed", "Wi-Fi",
                                    "Apps", "Events", "Setup"]
   property int currentTab: 0
+  // Each tab opens at its top.
+  onCurrentTabChanged: tabScroll.contentY = 0
+
+  // The height a tab may take below `top` (its place in the card) before it
+  // scrolls: the card's cap on this screen, less what sits above. With no
+  // screen known yet nothing is capped.
+  function tabRoom(top) {
+    var big = 100000
+    var cap = panelCard.fittedContentHeight(big) - panelCard.verticalContentInset
+    if (cap >= big - 1) return big
+    return Math.max(Style.space(120), cap - top)
+  }
   readonly property string currentTabName: tabNames[currentTab]
   // Every chart that draws the half hour: the Overview's path and its chart,
   // the Latency tab's two short windows, Speed's live throughput, Wi-Fi's
@@ -768,12 +781,34 @@ Panel {
         PanelSeparator { width: parent.width; visible: root.agentReady }
 
         // ---- the selected tab -------------------------------------------
-        Loader {
+        // A tab taller than the room the screen leaves the card scrolls,
+        // under a header and tab strip that stay put; the shell caps the
+        // card at its screen and would crop the rest (the expanded Latency
+        // tab is 914 px, and a 1920x1200 screen at 1.25 leaves about 880).
+        // The shell's own pattern, as its weather and clock panels: a
+        // Flickable, StopAtBounds, interactive only while it has to be.
+        Flickable {
+          id: tabScroll
+          objectName: "tabScroll"
           width: parent.width
-          active: root.opened && root.agentReady
-          visible: active
-          sourceComponent: [overviewTab, latencyTab, speedTab, wifiTab,
-                            appsTab, eventsTab, settingsTab][root.currentTab]
+          height: Math.min(contentHeight, root.tabRoom(y))
+          contentWidth: width
+          contentHeight: tabLoader.height
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
+          visible: tabLoader.active
+          onContentHeightChanged: returnToBounds()
+
+          QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+
+          Loader {
+            id: tabLoader
+            width: tabScroll.width
+            active: root.opened && root.agentReady
+            sourceComponent: [overviewTab, latencyTab, speedTab, wifiTab,
+                              appsTab, eventsTab, settingsTab][root.currentTab]
+          }
         }
       }
     }
