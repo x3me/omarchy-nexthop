@@ -13,8 +13,11 @@
   "resolution": "hour",
   "rows": [
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 87,
+      "index_minutes": 14,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,

@@ -280,8 +280,13 @@
     "check_interval_min": 180,
     "check_max_bytes": 44000000,
     "metered_checks": false,
+    "notify_outages": true,
+    "notify_quality": true,
+    "notify_wifi": false,
     "plan_down_mbps": 300.0,
-    "plan_up_mbps": 50.0
+    "plan_up_mbps": 50.0,
+    "tray_icon": false,
+    "tray_icon_by": "nexthop"
   },
   "since": {
     "captive": 1791215626.0,

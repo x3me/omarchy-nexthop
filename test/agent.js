@@ -1,6 +1,7 @@
 // agent.js, the plugin's whole knowledge of HopSense's agent, run in node
 // against local-v1's own fixtures (test/fixtures/local-v1, copied from
-// x3me/hopsense at a00c19a, spec/conformance/local-v1: the documents the
+// HopSense main at 724573c5 (0.1.97's keys; first from x3me/hopsense at
+// a00c19a), spec/conformance/local-v1: the documents the
 // agent's own tests hold its code to).
 
 const fs = require("fs");
@@ -13,6 +14,8 @@ const names = [
   "downSince", "tethered", "meteredCare", "bandLabel", "channelOf", "linkKind",
   "apNames", "recentPoints", "historyPoints", "appsOf", "socketsOf",
   "NEXTHOP_MODULES", "defaultsDue", "moduleOf", "retireFacts", "waitWords",
+  "settingSwitch", "trayHiddenByNexthop", "BANDS", "rowBand", "hasIndex", "thinHour",
+  "bandCells",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -233,5 +236,50 @@ equal(A.retireFacts(null).stopped, 0, "no output");
 
 equal(A.waitWords("outage"), "the outage to end", "a wait in words");
 equal(A.waitWords("later-reason"), "later-reason", "an open value as the agent wrote it");
+
+// ---- 0.1.97's keys -------------------------------------------------------------
+const live97 = fixture("live.json");
+equal(A.settingSwitch(live97, "tray_icon"), false, "the icon's switch");
+equal(A.settingSwitch(live97, "notify_wifi"), false, "an alert's switch");
+equal(A.settingSwitch(live97, "notify_outages"), true, "another");
+equal(A.trayHiddenByNexthop(live97), true, "hidden in Nexthop's name");
+const mine = clone(live97);
+mine.settings.tray_icon_by = "you";
+equal(A.trayHiddenByNexthop(mine), false, "hidden by the person: nothing to say");
+// An agent from before 0.1.97: the keys are absent, read as null.
+const live96 = clone(live97);
+for (const k of ["tray_icon", "tray_icon_by", "notify_outages", "notify_wifi", "notify_quality"])
+  delete live96.settings[k];
+for (const k of ["tray_icon", "notify_outages", "notify_wifi", "notify_quality"])
+  equal(A.settingSwitch(live96, k), null, "0.1.96 says nothing of " + k);
+equal(A.trayHiddenByNexthop(live96), false, "and nothing is said of the icon");
+const mac = clone(live97);
+mac.settings.tray_icon = null;
+mac.settings.tray_icon_by = null;
+equal(A.settingSwitch(mac, "tray_icon"), null, "off Linux the icon has no switch");
+equal(A.settingSwitch(null, "tray_icon"), null, "no reading");
+
+const qmin = fixture("query-minute.json");
+const qhour = fixture("query-hour.json");
+equal(A.hasIndex(qmin), true, "0.1.97 rows carry the index");
+const old96 = clone(qmin);
+for (const r of old96.rows) { delete r.index; delete r.band; delete r.index_minutes; }
+equal(A.hasIndex(old96), false, "an older agent's do not: the strips are hidden");
+equal(A.hasIndex({ v: 1, rows: [] }), false, "no rows, nothing to tell");
+equal(A.rowBand({ index: 92, band: "excellent" }), "excellent", "the agent's band");
+equal(A.rowBand({ index: 73, band: "later-word" }), "okay", "an unknown band from the index");
+equal(A.rowBand({ index: null, band: null }), null, "withheld: a gap, never a zero");
+equal(A.rowBand({ index: 0, band: "poor" }), "poor", "a scored zero is a band");
+equal(A.thinHour({ minutes: 60, index_minutes: 29 }), true, "under half scored: faint");
+equal(A.thinHour({ minutes: 60, index_minutes: 30 }), false, "half is not faint");
+equal(A.thinHour({ minutes: 1, index_minutes: 1 }), false, "a minute");
+const cells = A.bandCells(qmin);
+equal(cells.length, qmin.rows.length, "one cell a row");
+equal(cells.filter((c) => c.band === null).length,
+      qmin.rows.filter((r) => r.index === null).length, "each withheld minute a gap");
+equal(cells.every((c) => c.x0 >= 0 && c.x1 <= 1 && c.x1 > c.x0), true, "inside the window");
+const hcells = A.bandCells(qhour);
+equal(hcells.length, qhour.rows.length, "one cell an hour");
+equal(hcells.map((c) => c.band), qhour.rows.map((r) => r.band), "hours by band");
 
 console.log("agent mapping ok");

@@ -355,6 +355,75 @@ function retireFacts(text) {
     return out;
 }
 
+// ---- 0.1.97's keys ------------------------------------------------------------
+//
+// Each is null from an agent that does not say (HopSense 0.1.96 and older
+// lack them all), and what reads it is then not shown: a switch with no
+// state to show, a strip with nothing to colour.
+
+/** One of `live.settings`' switches: true, false, or null where the agent
+ *  does not say (`tray_icon` is null off Linux, and every key is absent
+ *  before 0.1.97). */
+function settingSwitch(live, key) {
+    var s = live && live.settings;
+    if (!s || typeof s[key] !== "boolean") return null;
+    return s[key];
+}
+
+/** The tray icon out of the bar in Nexthop's name (`modules defaults
+ *  nexthop` did it, nobody chose): what the switch card says once. */
+function trayHiddenByNexthop(live) {
+    return settingSwitch(live, "tray_icon") === false
+        && !!(live.settings && live.settings.tray_icon_by === "nexthop");
+}
+
+// The index's bands, from the top: the same edges as `live.band`.
+var BANDS = ["excellent", "good", "okay", "fair", "poor"];
+
+/** A query row's band: the agent's own word where it is one of the five,
+ *  else from its index by the same edges (a band is open), else null (no
+ *  index: withheld, or a minute from before 0.1.97). Never a zero. */
+function rowBand(row) {
+    if (!row || typeof row.index !== "number") return null;
+    if (BANDS.indexOf(row.band) >= 0) return row.band;
+    var i = row.index;
+    return i >= 90 ? "excellent" : i >= 80 ? "good" : i >= 70 ? "okay" : i >= 50 ? "fair" : "poor";
+}
+
+/** Whether a `query` document carries the index at all: rows from 0.1.97
+ *  have the key (null or a number); an older agent's have none, and the
+ *  strips are then hidden rather than drawn as gaps. */
+function hasIndex(doc) {
+    if (!doc || !isList(doc.rows)) return false;
+    for (var i = 0; i < doc.rows.length; i++)
+        if (doc.rows[i] && Object.prototype.hasOwnProperty.call(doc.rows[i], "index")) return true;
+    return false;
+}
+
+/** An hour scored on fewer than half of its measured minutes: drawn faint,
+ *  since its band speaks for only part of it. */
+function thinHour(row) {
+    return !!row && typeof row.index_minutes === "number" && typeof row.minutes === "number"
+        && row.minutes > 0 && row.index_minutes * 2 < row.minutes;
+}
+
+/** A `query` document as cells for a strip: one a row, `x0`/`x1` as
+ *  fractions of the window, `band` (null: measured, no index), `thin`.
+ *  A minute with no row is no cell: the strip's ground, not measured. */
+function bandCells(doc) {
+    if (!doc || !isList(doc.rows) || !(doc.to > doc.from)) return [];
+    var span = doc.to - doc.from, step = doc.bucket_s || 60, out = [];
+    for (var i = 0; i < doc.rows.length; i++) {
+        var r = doc.rows[i];
+        if (!r || typeof r.t !== "number") continue;
+        var a = Math.max(doc.from, r.t), b = Math.min(doc.to, r.t + step);
+        if (b <= a) continue;
+        out.push({ x0: (a - doc.from) / span, x1: (b - doc.from) / span,
+                   band: rowBand(r), thin: thinHour(r) });
+    }
+    return out;
+}
+
 /** What a pressed peak test waits for, in words (`modules.peak.waiting_for`,
  *  open: a value this does not know is shown as the agent wrote it). */
 function waitWords(w) {

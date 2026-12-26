@@ -29,6 +29,29 @@ Column {
   readonly property var agentSettings: panel.live && panel.live.settings
     ? panel.live.settings : null
 
+  // HopSense 0.1.97's switches; null (and their row not shown) from an
+  // agent that does not say, and `tray_icon` off Linux.
+  readonly property var trayIcon: Agent.settingSwitch(panel.live, "tray_icon")
+  readonly property var notifyOutages: Agent.settingSwitch(panel.live, "notify_outages")
+  readonly property var notifyWifi: Agent.settingSwitch(panel.live, "notify_wifi")
+  readonly property var notifyQuality: Agent.settingSwitch(panel.live, "notify_quality")
+  readonly property bool alertsShown: notifyOutages !== null || notifyWifi !== null
+    || notifyQuality !== null
+
+  // One of the agent's on/off settings: its switch, sent as a word.
+  component AgentSwitch: ToggleSwitch {
+    id: sw
+    required property string settingKey
+    required property var state_
+    objectName: "agent-switch-" + settingKey
+    visible: state_ !== null
+    checked: state_ === true
+    interactive: state_ !== null
+    busy: tab.panel.writing
+    foreground: tab.panel.fg
+    onToggled: tab.panel.setAgentSetting(sw.settingKey, sw.state_ === true ? "off" : "on")
+  }
+
   component Label_: Text {
     textFormat: Text.PlainText
     color: tab.panel.dim
@@ -243,8 +266,41 @@ Column {
 
   PanelSeparator { width: parent.width }
 
+  // ---- HopSense's desktop alerts ------------------------------------------------
+  Label_ { text: "ALERTS"; visible: tab.alertsShown }
+
+  Row_ {
+    visible: tab.notifyOutages !== null
+    label: "Outages"
+    detail: "A desktop notice when the connection drops, and when it is back."
+    AgentSwitch { settingKey: "notify_outages"; state_: tab.notifyOutages }
+  }
+  Row_ {
+    visible: tab.notifyWifi !== null
+    label: "Slow Wi-Fi"
+    detail: "When the Wi-Fi has been the slow part for ten minutes."
+    AgentSwitch { settingKey: "notify_wifi"; state_: tab.notifyWifi }
+  }
+  Row_ {
+    visible: tab.notifyQuality !== null
+    label: "Slow internet or websites"
+    detail: "When the internet has been slow for fifteen minutes, or websites failing for five."
+    AgentSwitch { settingKey: "notify_quality"; state_: tab.notifyQuality }
+  }
+
+  PanelSeparator { width: parent.width; visible: tab.alertsShown }
+
   // ---- the plugin's own ---------------------------------------------------------
   Label_ { text: "NEXTHOP" }
+
+  Row_ {
+    visible: tab.trayIcon !== null
+    label: "HopSense's icon too"
+    detail: tab.agentSettings && tab.agentSettings.tray_icon_by === "nexthop"
+      ? "Hidden in Nexthop's name while this widget is on the bar."
+      : "Its own icon beside this widget."
+    AgentSwitch { settingKey: "tray_icon"; state_: tab.trayIcon }
+  }
 
   Row_ {
     label: "Tell me about updates"

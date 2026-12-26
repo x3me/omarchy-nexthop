@@ -263,6 +263,24 @@ Panel {
     onAnswered: function (text) { var d = Agent.parseDoc(text); if (d) root.eventsData = d }
   }
 
+  // The index a minute over the last day and an hour over the last week,
+  // for the Events tab's two strips (HopSense 0.1.97 and later; an older
+  // agent's rows have no index, and agent.js `hasIndex` then hides them).
+  property var dayIndex: null
+  property var weekIndex: null
+  function requestIndexStrips() {
+    dayRead.ask(["query", "--v", "1", "--window", "24h", "--resolution", "minute"])
+    weekRead.ask(["query", "--v", "1", "--window", "7d", "--resolution", "hour"])
+  }
+  AgentRead {
+    id: dayRead
+    onAnswered: function (text) { var d = Agent.parseDoc(text); if (d) root.dayIndex = d }
+  }
+  AgentRead {
+    id: weekRead
+    onAnswered: function (text) { var d = Agent.parseDoc(text); if (d) root.weekIndex = d }
+  }
+
   // The measurement modules and the person's choice for each.
   property var modulesData: null
   function requestModules() { modulesRead.ask(["modules", "list", "--json", "--v", "1"]) }
@@ -365,6 +383,28 @@ Panel {
   readonly property bool toldLineDue: agentReady && !toldDismissed
     && !!(modulesData && modulesData.defaults && modulesData.defaults.told === false
           && modulesData.defaults.line)
+
+  // HopSense's own icon out of the bar in Nexthop's name (0.1.97's `modules
+  // defaults nexthop` on a Linux desktop where nobody chose): said once,
+  // remembered on the bar entry (`trayTold`). Show it is the person's on.
+  property bool trayDismissed: false
+  readonly property bool trayLineDue: agentReady && Agent.trayHiddenByNexthop(live)
+    && !trayDismissed && settingOf("trayTold", false) !== true
+  function dismissTray() {
+    root.trayDismissed = true
+    root.writeSetting("trayTold", true)
+  }
+  function showTrayIcon() {
+    root.setAgentSetting("tray_icon", "on")
+    root.dismissTray()
+  }
+  // Got it: everything the card says, said.
+  function dismissCard() {
+    var tray = root.trayLineDue
+    if (root.switchNoteDue) root.dismissSwitch()
+    else if (root.toldLineDue) root.markTold()
+    if (tray) root.dismissTray()
+  }
 
   function dismissSwitch() {
     root.switchDismissed = true
@@ -723,7 +763,7 @@ Panel {
         SwitchCard {
           width: parent.width
           panel: root
-          visible: root.switchNoteDue || root.toldLineDue
+          visible: root.switchNoteDue || root.toldLineDue || root.trayLineDue
           height: visible ? implicitHeight : 0
         }
 

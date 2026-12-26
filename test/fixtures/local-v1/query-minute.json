@@ -13,8 +13,11 @@
   "resolution": "minute",
   "rows": [
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 87,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -44,8 +47,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 88,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -75,8 +81,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 89,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -106,8 +115,11 @@
       }
     },
     {
+      "band": "excellent",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 90,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -137,8 +149,11 @@
       }
     },
     {
+      "band": "excellent",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 91,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -168,8 +183,11 @@
       }
     },
     {
+      "band": "excellent",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 92,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -199,8 +217,11 @@
       }
     },
     {
+      "band": null,
       "beyond": null,
       "captive_minutes": 1,
+      "index": null,
+      "index_minutes": 0,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -230,8 +251,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 85,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -261,8 +285,11 @@
       }
     },
     {
+      "band": null,
       "beyond": null,
       "captive_minutes": 0,
+      "index": null,
+      "index_minutes": 0,
       "internet": {
         "jitter_ms": null,
         "loss_pct": 100.0,
@@ -292,8 +319,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 87,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -323,6 +353,7 @@
       }
     },
     {
+      "band": "good",
       "beyond": {
         "jitter_ms": null,
         "loss_pct": null,
@@ -330,6 +361,8 @@
         "p95_ms": 12.0
       },
       "captive_minutes": 0,
+      "index": 88,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -364,6 +397,7 @@
       }
     },
     {
+      "band": "good",
       "beyond": {
         "jitter_ms": null,
         "loss_pct": null,
@@ -371,6 +405,8 @@
         "p95_ms": 12.0
       },
       "captive_minutes": 0,
+      "index": 89,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -405,6 +441,7 @@
       }
     },
     {
+      "band": "excellent",
       "beyond": {
         "jitter_ms": null,
         "loss_pct": null,
@@ -412,6 +449,8 @@
         "p95_ms": 12.0
       },
       "captive_minutes": 0,
+      "index": 90,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -446,8 +485,11 @@
       }
     },
     {
+      "band": "excellent",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 91,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -477,8 +519,11 @@
       }
     },
     {
+      "band": null,
       "beyond": null,
       "captive_minutes": 0,
+      "index": null,
+      "index_minutes": 0,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -508,8 +553,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 84,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -539,8 +587,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 85,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -570,8 +621,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 86,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,
@@ -601,8 +655,11 @@
       }
     },
     {
+      "band": "good",
       "beyond": null,
       "captive_minutes": 0,
+      "index": 87,
+      "index_minutes": 1,
       "internet": {
         "jitter_ms": 1.5,
         "loss_pct": 0.0,

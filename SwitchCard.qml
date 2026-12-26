@@ -22,6 +22,7 @@ Column {
   required property var panel
   readonly property bool switchNote: panel.switchNoteDue
   readonly property bool toldLine: panel.toldLineDue
+  readonly property bool trayLine: panel.trayLineDue
   readonly property var facts: panel.retireFacts
 
   spacing: Style.space(8)
@@ -68,6 +69,18 @@ Column {
     font.family: card.panel.fontFamily
     font.pixelSize: Style.font.caption
     font.letterSpacing: 1
+  }
+
+  // A word that acts, dim until hovered: Turn off, Show it.
+  component Action_: Text {
+    id: act
+    signal pressed()
+    textFormat: Text.PlainText
+    color: actHover.hovered ? card.panel.fg : card.panel.dim
+    font.family: card.panel.fontFamily
+    font.pixelSize: Style.font.bodySmall
+    HoverHandler { id: actHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: act.pressed() }
   }
 
   component Line: Text {
@@ -138,17 +151,32 @@ Column {
         text: card.consentTip
       }
     }
-    Text {
+    Action_ {
       id: turnOff
-      textFormat: Text.PlainText
       anchors.right: parent.right
       anchors.top: parent.top
       text: "Turn off"
-      color: offHover.hovered ? card.panel.fg : card.panel.dim
-      font.family: card.panel.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      HoverHandler { id: offHover }
-      TapHandler { onTapped: card.panel.showTab("Setup") }
+      onPressed: card.panel.showTab("Setup")
+    }
+  }
+
+  // HopSense's own icon, hidden in Nexthop's name: once, with Show it.
+  Item {
+    width: parent.width
+    visible: card.trayLine
+    height: visible ? trayText.implicitHeight : 0
+
+    Line {
+      id: trayText
+      width: parent.width - showIt.implicitWidth - Style.space(12)
+      text: "HopSense's own icon is hidden while this widget is on the bar."
+    }
+    Action_ {
+      id: showIt
+      anchors.right: parent.right
+      anchors.top: parent.top
+      text: "Show it"
+      onPressed: card.panel.showTrayIcon()
     }
   }
 
@@ -172,7 +200,7 @@ Column {
     }
     HoverHandler { id: gotHover }
     TapHandler {
-      onTapped: card.switchNote ? card.panel.dismissSwitch() : card.panel.markTold()
+      onTapped: card.panel.dismissCard()
     }
   }
 

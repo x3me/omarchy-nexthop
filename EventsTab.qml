@@ -15,14 +15,41 @@ Column {
 
   spacing: Style.space(12)
 
-  Component.onCompleted: panel.requestEvents()
+  Component.onCompleted: { panel.requestEvents(); panel.requestIndexStrips() }
 
-  // Not ported: EXPERIENCE, LAST 24 HOURS (the index minute by minute) and
-  // LAST 7 DAYS (a day's mean index). HopSense keeps no index a minute or
-  // an hour: the index is scored from a live window, a day's Reliability
-  // and three hours of checks, so an hour's index is not a figure its model
-  // defines (local-v1, *Not in version 1*). The strips come back if the
-  // agent ever keeps one.
+  // ---- the index over the day and the week ----------------------------------
+  // HopSense 0.1.97 keeps the index each minute was scored at, and an hour's
+  // median of them (local-v1 `query`'s `index`, `band`, `index_minutes`).
+  // An older agent's rows have no index: both strips are then not shown.
+  readonly property bool dayShown: Agent.hasIndex(panel.dayIndex)
+  readonly property bool weekShown: Agent.hasIndex(panel.weekIndex)
+  readonly property var bandFills: ({
+    "excellent": "#9ece6a", "good": "#b9f27c", "okay": "#e0af68",
+    "fair": "#eb927b", "poor": "#f7768e"
+  })
+  readonly property color stripGround: Qt.rgba(tab.panel.fg.r, tab.panel.fg.g, tab.panel.fg.b, 0.06)
+  readonly property color stripGap: Qt.rgba(tab.panel.fg.r, tab.panel.fg.g, tab.panel.fg.b, 0.24)
+
+  // Local midnights inside the week's window, as fractions of it, and each
+  // day's name at the middle of its part.
+  readonly property var weekDays: {
+    var d = panel.weekIndex
+    if (!d || !(d.to > d.from)) return []
+    var names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    var out = [], span = d.to - d.from
+    var day = new Date(d.from * 1000)
+    day.setHours(0, 0, 0, 0)
+    while (day.getTime() / 1000 < d.to) {
+      var a = Math.max(d.from, day.getTime() / 1000)
+      var next = new Date(day.getTime())
+      next.setDate(next.getDate() + 1)
+      var b = Math.min(d.to, next.getTime() / 1000)
+      out.push({ at: (a - d.from) / span, mid: ((a + b) / 2 - d.from) / span,
+                 part: (b - a) / span, name: names[day.getDay()] })
+      day = next
+    }
+    return out
+  }
 
   // Newest first. The agent lists a window's events oldest first, at most
   // the newest 1,000, and counts the older ones it left out.
@@ -180,17 +207,124 @@ Column {
     return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
+  component Caption: Text {
+    textFormat: Text.PlainText
+    color: tab.panel.dim
+    font.family: tab.panel.fontFamily
+    font.pixelSize: Style.font.caption
+  }
+
+  Item {
+    width: parent.width
+    height: dayLabel.implicitHeight
+    visible: tab.dayShown
+    Caption { id: dayLabel; text: "EXPERIENCE · LAST 24 H"; font.letterSpacing: 1 }
+    Caption { anchors.right: parent.right; text: "by the minute" }
+  }
+  BandStrip {
+    width: parent.width
+    height: Style.space(22)
+    visible: tab.dayShown
+    cells: tab.dayShown ? Agent.bandCells(tab.panel.dayIndex) : []
+    fills: tab.bandFills
+    ground: tab.stripGround
+    gap: tab.stripGap
+  }
+  Item {
+    width: parent.width
+    height: dayFrom.implicitHeight
+    visible: tab.dayShown
+    Caption {
+      id: dayFrom
+      text: tab.panel.dayIndex ? Agent.hhmm(tab.panel.dayIndex.from) + " yesterday" : ""
+      font.pixelSize: Style.fontPx(0.75)
+    }
+    Caption { anchors.right: parent.right; text: "now"; font.pixelSize: Style.fontPx(0.75) }
+  }
+
+  Item {
+    width: parent.width
+    height: weekLabel.implicitHeight
+    visible: tab.weekShown
+    Row {
+      spacing: Style.space(6)
+      Caption { id: weekLabel; text: "LAST 7 DAYS"; font.letterSpacing: 1 }
+      // What a faint hour means, behind an (i).
+      Caption {
+        text: "󰋽"   // nf-md-information_outline
+        color: weekTip.hovered ? tab.panel.fg : tab.panel.dim
+        HoverHandler { id: weekTip }
+        PanelToolTip {
+          visible: weekTip.hovered
+          text: "Each hour is the median of its minutes' index. A faint hour had "
+            + "an index for fewer than half of the minutes measured in it; the "
+            + "rest were withheld (an outage, a sign-in page, paused) or are "
+            + "from before HopSense 0.1.97."
+        }
+      }
+    }
+    Caption { anchors.right: parent.right; text: "by the hour" }
+  }
+  BandStrip {
+    width: parent.width
+    height: Style.space(22)
+    visible: tab.weekShown
+    cells: tab.weekShown ? Agent.bandCells(tab.panel.weekIndex) : []
+    marks: tab.weekDays.map(function (d) { return d.at }).filter(function (x) { return x > 0 })
+    fills: tab.bandFills
+    ground: tab.stripGround
+    gap: tab.stripGap
+    rule: tab.panel.dim
+  }
+  Item {
+    width: parent.width
+    height: Style.space(12)
+    visible: tab.weekShown
+    Repeater {
+      model: tab.weekDays
+      Caption {
+        required property var modelData
+        // A day's name where its part of the week has room for it.
+        visible: modelData.part * parent.width > implicitWidth + Style.space(6)
+        x: modelData.mid * parent.width - implicitWidth / 2
+        text: modelData.name
+        font.pixelSize: Style.fontPx(0.75)
+      }
+    }
+  }
+
+  // The key: the five bands, a withheld index, and nothing measured.
+  Flow {
+    width: parent.width
+    spacing: Style.space(10)
+    visible: tab.dayShown || tab.weekShown
+    Repeater {
+      model: [["excellent", "excellent"], ["good", "good"], ["okay", "okay"],
+              ["fair", "fair"], ["poor", "poor"], ["gap", "no index"], ["ground", "not measured"]]
+      Row {
+        required property var modelData
+        spacing: Style.space(5)
+        Rectangle {
+          width: Style.space(8); height: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          color: parent.modelData[0] === "gap" ? tab.stripGap
+            : parent.modelData[0] === "ground" ? tab.stripGround
+            : tab.bandFills[parent.modelData[0]]
+        }
+        Caption { text: parent.modelData[1]; anchors.verticalCenter: parent.verticalCenter }
+      }
+    }
+  }
+
+  PanelSeparator { width: parent.width; visible: tab.dayShown || tab.weekShown }
+
   Item {
     width: parent.width
     height: eventsLabel.implicitHeight
 
-    Text {
+    Caption {
       id: eventsLabel
-      textFormat: Text.PlainText
       text: "WHAT HAPPENED · LAST 24 H"
-      color: tab.panel.dim
-      font.family: tab.panel.fontFamily
-      font.pixelSize: Style.font.caption
       font.letterSpacing: 1
     }
     Text {

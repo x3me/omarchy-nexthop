@@ -75,7 +75,10 @@ Then install HopSense from **[hopsense.net/omarchy](https://hopsense.net/omarchy
 Until it is installed, the panel says so, links to that page and to the
 agent's source, and offers *Check again*. Nexthop needs HopSense 0.1.96 or
 later; an older agent is told to update, and an agent whose format this
-plugin does not read asks for the plugin to be updated.
+plugin does not read asks for the plugin to be updated. With HopSense
+0.1.97 or later the Events tab also shows the index over the last day and
+week, and Setup has HopSense's desktop alerts and, on Linux, a switch for
+HopSense's own bar icon; on 0.1.96 those are not shown.
 
 Requirements beyond HopSense: `wl-copy` for *Copy report*, and `git` for the
 daily update notice. Both are on a stock Omarchy.
@@ -113,6 +116,11 @@ first time the new plugin runs:
   the plugin turns them on in its name, once, and says so in the panel. It
   never turns one on over your own choice: a module you turned off, here or
   in HopSense, stays off through every update.
+- **One icon on the bar.** With HopSense 0.1.97 or later, HopSense's own
+  tray icon is hidden in Nexthop's name while this widget is on the bar,
+  unless you chose otherwise; it comes back by itself five minutes after the
+  widget stops reading. The panel says so once, with *Show it*, and Setup
+  has the switch.
 - **Your settings move where they now apply.** Your plan speed, the speed
   check's interval and the hotspot choice are carried into HopSense's own
   settings once, where it has none of its own, and from then on live there
@@ -132,17 +140,21 @@ was measured on.
 The plugin hides what HopSense does not have, rather than drawing an
 element that never fills:
 
-- the experience strip of the last 24 hours and the last 7 days' scores
-  (HopSense keeps no score per minute or per hour);
+- on HopSense 0.1.96, the Events tab's strips of the last 24 hours and the
+  last 7 days (that agent keeps no index per minute or per hour; 0.1.97
+  does, and the strips come back), and Setup's switches for HopSense's
+  alerts and its own bar icon (0.1.97 says their state);
 - the bufferbloat grade from the peak test (HopSense's peak test keeps no
   round trips; *While you were using it* on the Latency tab is the agent's
   own load window);
 - the session totals beside the live throughput, the access point's
   address, and the peak test's server;
+- the 7 days as one figure a day: the strip is the hours themselves, the
+  median of each hour's minutes, faint where under half of them had one;
 - the settings for the internet anchor, the probe interval, the speed-test
-  engine, how long history is kept, the throughput window, outage
-  notifications and turning the speed check off. HopSense's own
-  notifications come from the agent.
+  engine, how long history is kept, the throughput window and turning the
+  speed check off. Notifications are HopSense's own, switched in Setup
+  (0.1.97 and later).
 
 ## Updating
 
@@ -175,9 +187,9 @@ omarchy plugin update io.github.x3me.nexthop
   7 days, per-leg stats, the instruments, latency while in use), Speed (the
   speed checks and the last peak test), Wi-Fi (the local leg in detail,
   airtime, link events), Apps (who is using the connection), Events (what
-  happened + Copy report), and a Setup cog: HopSense's measurements and
-  speed check, and the plugin's own update notice. Arrow keys or 1–6 switch
-  tabs.
+  happened, the index over the day and the week, Copy report), and a Setup
+  cog: HopSense's measurements, speed check and alerts, its own bar icon,
+  and the plugin's own update notice. Arrow keys or 1–6 switch tabs.
 - **IPC**: `omarchy-shell io.github.x3me.nexthop toggle | speedTest |
   showTab Latency`
 - **Scripts**: HopSense's own commands print the same documents the plugin

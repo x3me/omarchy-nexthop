@@ -113,8 +113,13 @@
     "check_interval_min": null,
     "check_max_bytes": null,
     "metered_checks": false,
+    "notify_outages": null,
+    "notify_quality": null,
+    "notify_wifi": null,
     "plan_down_mbps": null,
-    "plan_up_mbps": null
+    "plan_up_mbps": null,
+    "tray_icon": null,
+    "tray_icon_by": null
   },
   "since": {
     "captive": null,

@@ -36,7 +36,8 @@
       "updateCheck": true,
       "switchTold": false,
       "settingsCarried": false,
-      "defaultsFor": ""
+      "defaultsFor": "",
+      "trayTold": false
     },
     "schema": [
       {
@@ -78,6 +79,13 @@
         "label": "Agent version the defaults ran for",
         "defaultValue": "",
         "description": "The plugin's own memory: the HopSense agent version `hopsense-agent modules defaults nexthop` last ran for. Written by the panel."
+      },
+      {
+        "key": "trayTold",
+        "type": "boolean",
+        "label": "Told HopSense's icon is hidden",
+        "defaultValue": false,
+        "description": "The plugin's own memory: the panel has said, once, that HopSense's own tray icon is hidden in Nexthop's name while this widget is on the bar. Written by the panel."
       }
     ]
   }
