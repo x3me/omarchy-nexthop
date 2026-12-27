@@ -449,7 +449,7 @@ for (const [rc, code, word] of [
     "installStageWords", "installWords", "engineStatus", "engineBehind"];
   const A = new Function(src + "\nreturn {" + names.map((x) => x + ": " + x).join(", ") + "};")();
   const said = {};
-  for (const m of SOURCE.matchAll(/\bfinish (\d+) ([a-z-]+)\b/g)) said[m[1]] = m[2];
+  for (const m of SOURCE.matchAll(/\bfinish (\d+) "?([a-z-]+)"?(?=\s)/g)) said[m[1]] = m[2];
   for (const k of Object.keys(said))
     check(A.INSTALL_EXITS[k] === said[k], `table: exit ${k} is ${said[k]} in both`, String(A.INSTALL_EXITS[k]));
   for (const k of Object.keys(A.INSTALL_EXITS))

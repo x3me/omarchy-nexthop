@@ -198,7 +198,7 @@ if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
     finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
   fi
   switch
-  finish 0 done "Nexthop's engine $VERSION is current again"
+  finish 0 "done" "Nexthop's engine $VERSION is current again"
 fi
 
 # ---- a private folder ------------------------------------------------------------
@@ -263,4 +263,4 @@ mv "$stage" "$root/versions/$VERSION-$PIN" || {
 }
 stage=""
 switch
-finish 0 done "Nexthop's engine $VERSION is installed: $root/$target"
+finish 0 "done" "Nexthop's engine $VERSION is installed: $root/$target"
