@@ -180,9 +180,13 @@ The first time the new plugin runs:
   *modules*; the plugin turns them on in its name, once, and says so in the
   panel. It never turns one on over your own choice: a module you turned
   off stays off through every update.
-- **Your settings move where they now apply.** Your plan speed, the speed
-  check's interval and the hotspot choice are carried into the engine's own
-  settings once, and from then on live there (the Setup tab writes them).
+- **Your settings move where they now apply.** Your plan speed, and the
+  speed check's interval if 0.2's checks were on, are carried into the
+  engine's own settings once, where it has none of its own, and from then
+  on live there (the Setup tab writes them). Checks on a phone's hotspot or
+  a metered link stay off until you turn them on in Setup: 0.2's choices
+  are not taken as consent to them. A HopSense you already run keeps its
+  own settings; nothing is written into it.
 - **Access point names** now come from the engine's `access-points.csv`,
   the same format as Nexthop's inventory:
 
