@@ -207,7 +207,7 @@ if (shipsUnpinned) {
   check(r.code === 11 && JSON.stringify(r.out) === '["unpinned"]', "unpinned: says so", describe(r));
   check(r.curlArgs === null, "unpinned: nothing downloaded");
   const s = run(SCRIPT, { args: ["status"] });
-  check(s.code === 0 && s.out[0] === "pinned none" && s.out[1] === "installed none", "unpinned: status", describe(s));
+  check(s.code === 0 && JSON.stringify(s.out) === '["pinned none","installed none"]', "unpinned: status", describe(s));
 }
 
 // ---- a fresh install -------------------------------------------------------------------------
@@ -239,7 +239,8 @@ if (shipsUnpinned) {
     && /^\.staging\.[A-Za-z0-9]{8}$/.test(path.basename(dir || "")),
     "fresh: into a private folder beside the versions", r.curlDir);
   const s = run(local, { home: r.home, args: ["status"] });
-  check(JSON.stringify(s.out) === JSON.stringify([`pinned ${V}`, `installed ${V}`]), "fresh: status", describe(s));
+  check(JSON.stringify(s.out) === JSON.stringify([`pinned ${V}`, `pinned-sha256 ${good.sum}`, `installed ${V}`,
+    `installed-sha256 ${good.sum}`]), "fresh: status", describe(s));
   // bin/agent runs what this made current, with the arguments given.
   const ag = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env: { PATH: tools, HOME: r.home }, encoding: "utf8" });
   check(ag.status === 0 && ag.stdout.trim() === `Nexthop ${V} (protocol 1, spec 1.3.5)`,
@@ -265,7 +266,8 @@ for (const m of ["aarch64", "arm64"]) {
   check(link(h, "current") === target("0.1.97", older.sum) && link(h, "previous") === target("0.1.96", oldest.sum),
     "update: 0.1.96 then 0.1.97, the first kept as previous", snapshot(h));
   const st = run(local, { home: h, args: ["status"] });
-  check(JSON.stringify(st.out) === JSON.stringify([`pinned ${V}`, "installed 0.1.97"]), "update: status says behind", describe(st));
+  check(JSON.stringify(st.out) === JSON.stringify([`pinned ${V}`, `pinned-sha256 ${good.sum}`, "installed 0.1.97",
+    `installed-sha256 ${older.sum}`]), "update: status says behind", describe(st));
   // The pin changed: a failed press changes nothing.
   const before = snapshot(h);
   for (const [label, script, env] of [
@@ -296,6 +298,20 @@ for (const m of ["aarch64", "arm64"]) {
   const back = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
   check(back.code === 0 && back.curlArgs === null && link(h, "current") === target(V, good.sum),
     "kept version: made current again without a download", describe(back) + " " + snapshot(h));
+}
+// A new build of the same version (the pin changed): installed beside the
+// old one, which is kept as previous; status says the old one until then.
+{
+  const rebuilt = engine("rebuilt", `Nexthop ${V} (protocol 1, spec 1.3.5) rebuilt`);
+  const localRebuilt = pinnedTo(rebuilt.sum, goodArm.sum);
+  const h = home();
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  const st = run(localRebuilt, { home: h, args: ["status"] });
+  check(st.out[1] === `pinned-sha256 ${rebuilt.sum}` && st.out[3] === `installed-sha256 ${good.sum}`,
+    "rebuild: status names both builds", describe(st));
+  const r = run(localRebuilt, { home: h, env: { CURL_DO: "file:" + rebuilt.file } });
+  check(r.code === 0 && link(h, "current") === target(V, rebuilt.sum) && link(h, "previous") === target(V, good.sum),
+    "rebuild: the new build current, the old kept", describe(r) + " " + snapshot(h));
 }
 // A pinned version on disk that is not the pinned build is fetched again.
 {
@@ -450,9 +466,17 @@ for (const [rc, code, word] of [
   for (const w of Object.values(A.INSTALL_EXITS))
     if (w !== "failed" && w !== "usage")
       check(A.installWords(w) && A.installWords(w) !== generic, `table: ${w} has words of its own`);
-  const st = A.engineStatus("pinned 0.1.98\ninstalled 0.1.97\n");
-  check(st.pinned === "0.1.98" && st.installed === "0.1.97" && A.engineBehind(st), "status: behind");
-  check(!A.engineBehind(A.engineStatus("pinned 0.1.98\ninstalled 0.1.98")), "status: current");
+  const a64 = "a".repeat(64), b64 = "b".repeat(64);
+  const st = A.engineStatus("pinned 0.1.98\npinned-sha256 " + a64 + "\ninstalled 0.1.97\ninstalled-sha256 " + b64 + "\n");
+  check(st.pinned === "0.1.98" && st.installed === "0.1.97" && st.pinnedSha === a64 && st.installedSha === b64
+    && A.engineBehind(st), "status: an older version is behind");
+  check(!A.engineBehind(A.engineStatus(`pinned 0.1.98\npinned-sha256 ${a64}\ninstalled 0.1.98\ninstalled-sha256 ${a64}`)),
+    "status: the pinned build is current");
+  check(A.engineBehind(A.engineStatus(`pinned 0.1.98\npinned-sha256 ${a64}\ninstalled 0.1.98\ninstalled-sha256 ${b64}`)),
+    "status: another build of the same version is behind (the pin changed)");
+  check(!A.engineBehind(A.engineStatus(`pinned 0.1.98\npinned-sha256 ${a64}\ninstalled 0.1.99\ninstalled-sha256 ${b64}`)),
+    "status: a newer version is never offered a downgrade");
+  check(A.engineStatus("installed-sha256 ../../etc").installedSha === "", "status: a digest is 64 hex or nothing");
   check(!A.engineBehind(A.engineStatus("pinned none\ninstalled 0.1.98")), "status: unpinned is never behind");
   check(A.engineStatus("pinned none\ninstalled none").installed === "", "status: none");
   check(A.engineStatus("installed ../../x y").installed === "", "status: junk refused");

@@ -31,7 +31,9 @@
 #  12 busy
 #
 # `status` prints `pinned <version>|none` and `installed <version>|none`,
-# exit 0. A sentence for a person goes to stderr.
+# each followed by its build's digest (`pinned-sha256`, `installed-sha256`)
+# when there is one, exit 0: a new build of the same version is an update
+# too. A sentence for a person goes to stderr.
 set -u
 
 # ---- the release -------------------------------------------------------------
@@ -81,11 +83,17 @@ pinned() {
   case $1 in *[!0-9a-f]* | '') return 1 ;; esac
   [ "${#1}" -eq 64 ]
 }
-# The version a `versions/<version>-<digest>/nexthop-engine` link names.
+# The version and the digest a `versions/<version>-<digest>/nexthop-engine`
+# link names.
 version_of() {
   d=${1%/nexthop-engine}
   d=${d##*/}
   case $d in *-*) printf '%s' "${d%-*}" ;; esac
+}
+digest_of() {
+  d=${1%/nexthop-engine}
+  d=${d##*/}
+  case $d in *-*) printf '%s' "${d##*-}" ;; esac
 }
 
 case $# in
@@ -115,12 +123,19 @@ case $machine in
 esac
 
 if [ "$mode" = status ]; then
-  if pinned "$PIN"; then say "pinned $VERSION"; else say "pinned none"; fi
+  if pinned "$PIN"; then
+    say "pinned $VERSION"
+    say "pinned-sha256 $PIN"
+  else
+    say "pinned none"
+  fi
   have=""
   if [ -L "$current" ] && [ -f "$current" ] && [ -x "$current" ]; then
-    have=$(version_of "$(readlink "$current" 2>/dev/null)")
+    to=$(readlink "$current" 2>/dev/null)
+    have=$(version_of "$to")
   fi
   say "installed ${have:-none}"
+  [ -n "$have" ] && say "installed-sha256 $(digest_of "$to")"
   exit 0
 fi
 

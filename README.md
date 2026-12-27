@@ -9,13 +9,15 @@ the router owns the problem.
 
 ![Nexthop panel](preview.png)
 
-**Since 0.3.0 Nexthop runs on HopSense's engine.** The measuring is done by
-[HopSense](https://github.com/x3me/hopsense)'s agent, `hopsense-agent`: open
-source (MIT or Apache-2.0), running as your user, keeping its history on
-this computer. Nexthop is the bar entry and the panel you already know,
-reading the agent's local, versioned interface. The plugin itself measures
-nothing and ships no binary, so what the marketplace reviews is QML, plain
-JavaScript and four short shell scripts.
+**Since 0.3.0 Nexthop has its own engine.** The measuring is done by
+`nexthop-engine`: [HopSense](https://github.com/x3me/hopsense)'s open-source
+agent (MIT or Apache-2.0) built under Nexthop's name, one program that runs
+as your user, keeps its history on this computer and talks to no service.
+The plugin installs it when you press a button, runs it while your desktop
+runs, and reads it through its local, versioned interface. The plugin
+itself ships no binary, so what the marketplace reviews is QML, plain
+JavaScript and four short shell scripts; what the engine is, does and
+contacts is in [Its engine](#its-engine).
 
 ## Why you'd want it
 
@@ -37,7 +39,7 @@ JavaScript and four short shell scripts.
 ## It won't get in your way
 
 - **No root, ever.** No elevated privileges, no capabilities, no packet
-  capture. The agent runs as your user and reads what any process may read.
+  capture. The engine runs as your user and reads what any process may read.
 - **You won't feel it.** On the laptop it was measured on, side by side with
   Nexthop's old engine: about 0.6 % of one CPU core and 29 MB of memory,
   where the old engine took 4.4 % and 38 MB plus two helpers.
@@ -51,9 +53,10 @@ JavaScript and four short shell scripts.
   a screenshot of the panel is safe to post. The plugin's own contact with
   the outside world is asking, once a day, the repository you installed it
   from whether a newer version exists (the Setup tab, the cog, turns that
-  off), and, only when you press *Install HopSense*, one download from
-  hopsense.net: the release this plugin pins, asked for by its SHA-256.
-  What the agent contacts is listed in its own repository.
+  off), and, only when you press *Install Nexthop's engine* or *Update
+  engine*, one download from hopsense.net: the engine this plugin pins,
+  asked for by its SHA-256. What the engine contacts is in
+  [Its engine](#its-engine).
 
 ## Made for Omarchy
 
@@ -70,25 +73,19 @@ launch.
 omarchy plugin add https://github.com/x3me/omarchy-nexthop.git --enable
 ```
 
-Then open the panel and press **Install HopSense**. HopSense's agent does
-the measuring, and that one press installs it: the release this plugin
-pins (about 9 MB from hopsense.net), checked against its SHA-256 before
-anything in it is opened, installed for your user with no root and no
-account, and connected to no service. Nothing runs until you press it.
-From then on the agent keeps itself up to date from HopSense's signed
-releases, so the pinned version is only the first. To do it by hand
-instead, follow **[hopsense.net/omarchy](https://hopsense.net/omarchy)**;
-the panel links there too, with the agent's source. Nexthop needs
-HopSense 0.1.96 or later; an older agent is told to update, and an agent
-whose format this plugin does not read asks for the plugin to be updated.
-With HopSense 0.1.97 or later the Events tab also shows the index over
-the last day and week, and Setup has HopSense's desktop alerts and, on
-Linux, a switch for HopSense's own bar icon; on 0.1.96 those are not
-shown.
+Then open the panel and press **Install Nexthop's engine**: about 10 MB
+from hopsense.net, the one build this plugin pins, checked against its
+SHA-256 before it is used, installed for your user with no root and no
+account. Nothing is downloaded or run until you press it. From then on the
+plugin starts the engine with your desktop.
 
-Requirements beyond HopSense: `wl-copy` for *Copy report*, `git` for the
-daily update notice, and `curl`, `tar` and `sha256sum` for the install
-button. All are on a stock Omarchy.
+If you already run [HopSense](https://hopsense.net) itself, Nexthop reads
+it instead and installs nothing: one of the two measures at a time
+(below). Nexthop needs HopSense 0.1.96 or later.
+
+Requirements: `wl-copy` for *Copy report*, `git` for the daily update
+notice, and `curl` and `sha256sum` for the install button. All are on a
+stock Omarchy.
 
 | Latency, by leg | Speed |
 |---|---|
@@ -102,66 +99,114 @@ The event log, naming who did what — including the router that kicks:
 
 ![Events tab](docs/events.png)
 
+## Its engine
+
+What the plugin puts on your computer, and everything it does with it.
+
+- **The program.** One executable, `nexthop-engine`, for x86_64 or 64-bit
+  ARM Linux: HopSense's agent from
+  [github.com/x3me/hopsense](https://github.com/x3me/hopsense), built
+  with Nexthop's name and a state folder of its own, headless (no tray
+  icon, no window), with no updater and no service to connect to.
+  `bin/install-engine` names the version and each build's SHA-256.
+- **The download.** Only on your press: from
+  `https://hopsense.net/updates/assets/<sha256>`, HTTPS only, at most
+  64 MB, into a private folder, checked against the pinned digest before
+  it is used for anything, then started once to say its version. A file
+  that does not match is deleted and nothing changes. No pipe into a
+  shell, no root, no package manager.
+- **Where it goes.** `~/.local/share/nexthop-engine/`:
+  `versions/<version>-<sha256>/nexthop-engine`, with `current` (the one
+  that runs) and `previous` (the one before, kept). Its history and
+  settings are in `~/.local/state/nexthop-engine/`, its live readings in
+  `$XDG_RUNTIME_DIR/nexthop-engine/`. Nothing is written anywhere else: no
+  systemd unit, no autostart entry, no desktop file.
+- **How it runs.** The plugin's service starts `nexthop-engine run
+  --headless` as its own child when your desktop shell starts, starts it
+  again if it stops (waiting longer each time), and the shell stops it when
+  the shell stops. A reload of the shell (a theme change) leaves a gap of a
+  few seconds. It never runs beside HopSense: if HopSense's agent is
+  running, the engine steps aside within a minute, and the panel offers
+  *Use HopSense*.
+- **What it contacts.** What HopSense's agent contacts, as its own
+  [EGRESS.md](https://github.com/x3me/hopsense/blob/main/EGRESS.md) lists
+  (the probes, the hourly speed check, the peak test when you ask), less
+  everything to do with updates and accounts. Nothing about you is sent
+  anywhere.
+- **Updates.** Only when a newer Nexthop pins a newer engine: the panel
+  then says so and offers *Update engine*, the same checked download. A
+  failed update keeps the engine you had.
+- **Removing it.** `omarchy plugin remove io.github.x3me.nexthop` stops it
+  with the plugin; the files go with
+  `rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine`.
+- **From source instead.** Build HopSense's agent from its public
+  repository at the commit exported for that release, with
+  `HOPSENSE_BRAND=nexthop-engine`, as HopSense's own build notes describe,
+  and put the binary in a `versions/<version>-<sha256>/` folder with
+  `current` pointing at it.
+
 ## Coming from Nexthop 0.2
 
-Updating to 0.3.0 changes what does the measuring, not what you see. The
-first time the new plugin runs:
+**Before you update:** after the update, nothing measures until you press
+*Install Nexthop's engine* once in the panel, and your history so far stays
+where it is, separate from the new engine's.
+
+The first time the new plugin runs:
 
 - **The old engine stops.** `nexthopd`, the Python daemon Nexthop used to
-  run, is stopped if it still runs from the plugin's folder, and the
-  optional systemd unit, if you installed it, is turned off. Each is
-  identified by its owner, its exact command line and its folder, never by
-  name. The unit file stays where you put it; delete
+  run, is stopped if it still runs from the plugin's folder, and waited for
+  until it has exited; the optional systemd unit, if you installed it, is
+  turned off. Each is identified by its owner, its exact command line and
+  its folder, never by name. The unit file stays where you put it; delete
   `~/.config/systemd/user/nexthopd.service` if you like.
-- **History starts fresh.** HopSense's history is its own, and Nexthop's is
-  not carried over: its rows cannot make the per-network fingerprint
-  HopSense keys Reliability and speed on. Your old history stays on disk, in
-  `~/.local/state/nexthop/`. Delete that folder if you want nothing left
-  behind.
+- **History starts fresh, and the old one is left alone.** The new engine
+  keeps its own in `~/.local/state/nexthop-engine/`; Nexthop 0.2's stays in
+  `~/.local/state/nexthop/`, untouched (its rows cannot make the
+  per-network fingerprint the engine keys Reliability and speed on). The
+  panel says so once, with the one command that removes it, by its exact
+  path.
 - **The measurements you had stay on.** Per-app traffic, timing as your apps
-  see it, the peak test and why the Wi-Fi dropped are HopSense *modules*;
-  the plugin turns them on in its name, once, and says so in the panel. It
-  never turns one on over your own choice: a module you turned off, here or
-  in HopSense, stays off through every update.
-- **One icon on the bar.** With HopSense 0.1.97 or later, HopSense's own
-  tray icon is hidden in Nexthop's name while this widget is on the bar,
-  unless you chose otherwise; it comes back by itself five minutes after the
-  widget stops reading. The panel says so once, with *Show it*, and Setup
-  has the switch.
+  see it, the peak test and why the Wi-Fi dropped are the engine's
+  *modules*; the plugin turns them on in its name, once, and says so in the
+  panel. It never turns one on over your own choice: a module you turned
+  off stays off through every update.
 - **Your settings move where they now apply.** Your plan speed, the speed
-  check's interval and the hotspot choice are carried into HopSense's own
-  settings once, where it has none of its own, and from then on live there
-  (the Setup tab writes them).
-- **Access point names** now come from HopSense's `access-points.csv`, the
-  same format as Nexthop's inventory:
+  check's interval and the hotspot choice are carried into the engine's own
+  settings once, and from then on live there (the Setup tab writes them).
+- **Access point names** now come from the engine's `access-points.csv`,
+  the same format as Nexthop's inventory:
 
   ```bash
-  cp ~/.config/nexthop/bssid_to_ap_inventory.csv ~/.local/state/hopsense/access-points.csv
+  cp ~/.config/nexthop/bssid_to_ap_inventory.csv ~/.local/state/nexthop-engine/access-points.csv
   ```
 
-The panel shows this once, with what the switch saved on the machine it
-was measured on.
+**With HopSense.** If HopSense's own agent is running when your desktop
+starts, Nexthop reads HopSense instead, says so in the panel header and in
+Setup, and installs and runs nothing. It does not switch between the two on
+its own: if HopSense stops or is removed, the panel offers *Use Nexthop's
+engine*; if HopSense starts while the engine runs, the engine steps aside
+and the panel offers *Use HopSense*. Each keeps its own history and
+settings. With HopSense 0.1.97 or later its own tray icon is hidden in
+Nexthop's name while this widget is on the bar, said once, with *Show it*.
 
 ### What is not there any more
 
-The plugin hides what HopSense does not have, rather than drawing an
+The plugin hides what the engine does not have, rather than drawing an
 element that never fills:
 
-- on HopSense 0.1.96, the Events tab's strips of the last 24 hours and the
-  last 7 days (that agent keeps no index per minute or per hour; 0.1.97
-  does, and the strips come back), and Setup's switches for HopSense's
-  alerts and its own bar icon (0.1.97 says their state);
-- the bufferbloat grade from the peak test (HopSense's peak test keeps no
-  round trips; *While you were using it* on the Latency tab is the agent's
-  own load window);
+- when it reads HopSense 0.1.96, the Events tab's strips of the last 24
+  hours and the last 7 days (that agent keeps no index per minute or per
+  hour), and Setup's alerts;
+- the bufferbloat grade from the peak test (the engine's peak test keeps
+  no round trips; *While you were using it* on the Latency tab is its own
+  load window);
 - the session totals beside the live throughput, the access point's
   address, and the peak test's server;
 - the 7 days as one figure a day: the strip is the hours themselves, the
   median of each hour's minutes, faint where under half of them had one;
 - the settings for the internet anchor, the probe interval, the speed-test
   engine, how long history is kept, the throughput window and turning the
-  speed check off. Notifications are HopSense's own, switched in Setup
-  (0.1.97 and later).
+  speed check off. Notifications are the engine's, switched in Setup.
 
 ## Updating
 
@@ -171,9 +216,10 @@ omarchy plugin update io.github.x3me.nexthop
 
 It shows you what changed before applying it. Nexthop checks once a day
 whether a newer version is published and puts a small mark beside the
-verdict in the panel header; it never installs anything itself. HopSense's
-agent updates itself from signed releases, and the same mark says when a
-newer one is available (`hopsense-agent updates off` stops that).
+verdict in the panel header; it never installs anything itself. The engine
+has no updater of its own: when a newer Nexthop pins a newer engine, the
+panel says so and offers *Update engine*. When Nexthop reads HopSense,
+HopSense updates itself, and the same mark says when a newer one is out.
 
 If the update refuses to apply, you probably edited a file in the plugin
 yourself:
@@ -195,17 +241,18 @@ omarchy plugin update io.github.x3me.nexthop
   speed checks and the last peak test), Wi-Fi (the local leg in detail,
   airtime, link events), Apps (who is using the connection), Events (what
   happened, the index over the day and the week, Copy report), and a Setup
-  cog: HopSense's measurements, speed check and alerts, its own bar icon,
-  and the plugin's own update notice. Arrow keys or 1–6 switch tabs.
+  cog: whose history and settings these are, the measurements, the speed
+  check and alerts, and the plugin's own update notice. Arrow keys or 1–6
+  switch tabs.
 - **IPC**: `omarchy-shell io.github.x3me.nexthop toggle | speedTest |
   showTab Latency`
-- **Scripts**: HopSense's own commands print the same documents the plugin
-  reads: `hopsense-agent stream live`, `query --window 24h`, `events`,
-  `tests`.
+- **Scripts**: the engine's own commands print the same documents the
+  plugin reads: `~/.local/share/nexthop-engine/current stream live`,
+  `query --window 24h`, `events`, `tests`.
 
 ## What it measures
 
-All of it is HopSense's agent's, described in full in
+All of it is the engine's, which is HopSense's agent, described in full in
 [its design notes](https://github.com/x3me/hopsense/tree/main/design):
 
 - **Two-leg latency.** Probes to your gateway and to a small pool of
@@ -232,35 +279,39 @@ All of it is HopSense's agent's, described in full in
 
 ## How it works
 
-The plugin is a reader. One `hopsense-agent stream live` process feeds the
-bar and the panel: the agent prints a versioned document (local-v1) each
-time its reading changes, about every two seconds while it is read. The
-half hour of five-second points (`recent`) is added only while the open
-panel draws a chart from it, and the programs (`apps`) only while the Apps
-tab is open, because each makes the agent do work for nobody once the
-panel is closed. History comes from short commands (`query`, `events`,
-`tests`), and every write is one of the agent's own commands (`modules
-on|off`, `settings set`, `peak`). The shell never opens a file of the
-agent's.
+The plugin is a reader with a supervisor. At each desktop start its
+service chooses, once, what it reads for that session: HopSense if its
+agent is installed and running, else Nexthop's engine, which it then runs.
+Every call names that choice, and only a press changes it. One `stream
+live` process feeds the bar and the panel: the engine prints a versioned
+document (local-v1) each time its reading changes, about every two seconds
+while it is read. The half hour of five-second points (`recent`) is added
+only while the open panel draws a chart from it, and the programs (`apps`)
+only while the Apps tab is open, because each makes the engine do work for
+nobody once the panel is closed. History comes from short commands
+(`query`, `events`, `tests`), and every write is one of the engine's own
+commands (`modules on|off`, `settings set`, `peak`). The shell never opens
+a file of the engine's.
 
 Four scripts in `bin/`, each plain POSIX sh:
 
 | script | what it does |
 |---|---|
-| `bin/agent` | runs your own `hopsense-agent` (from `PATH`, else `~/.local/bin`) with fixed arguments, or exits 127 when there is none |
-| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity; run at every shell start, and finds nothing once done |
+| `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead |
+| `bin/install-engine` | on a press of *Install Nexthop's engine* or *Update engine* only: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed |
+| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, and waits until it has exited; run at every shell start, and finds nothing once done |
 | `bin/nexthop-update-check` | asks the repository you installed from whether a newer Nexthop exists (`git ls-remote`, read-only); once a day |
-| `bin/install-hopsense` | on a press of *Install HopSense* only: downloads the one HopSense release it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before anything in it is opened, and installs it for your user |
 
 ## Remove
 
 ```bash
 omarchy plugin remove io.github.x3me.nexthop
-hopsense-agent uninstall     # HopSense too, if you no longer want it
+rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine   # the engine and its history
 ```
 
 Nexthop 0.2's history stays in `~/.local/state/nexthop/`; delete that folder
-if you want nothing left behind.
+if you want nothing left behind. HopSense, if you also run it, is its own:
+`hopsense-agent uninstall`.
 
 ## Development
 

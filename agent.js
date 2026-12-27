@@ -506,21 +506,30 @@ function installWords(outcome) {
 }
 
 /** `install-engine status`: what is pinned and what is installed, each a
- *  version or "" for none. */
+ *  version and its build's digest, "" for none. */
 function engineStatus(text) {
-    var out = { pinned: "", installed: "" };
+    var out = { pinned: "", installed: "", pinnedSha: "", installedSha: "" };
+    var keys = { "pinned": "pinned", "installed": "installed",
+                 "pinned-sha256": "pinnedSha", "installed-sha256": "installedSha" };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length && i < 8; i++) {
-        var m = /^(pinned|installed) ([0-9A-Za-z.+-]{1,32})$/.exec(lines[i].trim());
-        if (m && m[2] !== "none") out[m[1]] = m[2];
+        var m = /^(pinned|installed|pinned-sha256|installed-sha256) ([0-9A-Za-z.+-]{1,64})$/.exec(lines[i].trim());
+        if (!m || m[2] === "none") continue;
+        if (/sha256$/.test(m[1]) && !/^[0-9a-f]{64}$/.test(m[2])) continue;
+        out[keys[m[1]]] = m[2];
     }
     return out;
 }
 
-/** The installed engine is older than the one this plugin pins. */
+/** The installed engine is not the build this plugin pins, and not a newer
+ *  version than it: an older version, or another build of the same one
+ *  (the pin changed). Never a downgrade. */
 function engineBehind(status) {
-    return !!(status && status.pinned && status.installed
-        && !versionAtLeast(status.installed, status.pinned));
+    if (!status || !status.pinned || !status.installed) return false;
+    if (!versionAtLeast(status.installed, status.pinned)) return true;
+    return versionAtLeast(status.pinned, status.installed)
+        && !!status.pinnedSha && !!status.installedSha
+        && status.pinnedSha !== status.installedSha;
 }
 
 // ---- the session's source ------------------------------------------------------------

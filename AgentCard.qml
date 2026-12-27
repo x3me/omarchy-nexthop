@@ -126,8 +126,10 @@ Column {
           return "Nexthop's engine does the measuring, on this computer: the same two "
             + "legs, speed checks and history. It is not installed yet."
         if (card.needsUpdate && card.versions && card.versions.pinned)
-          return "Nexthop's engine " + card.versions.pinned + " is out"
-            + (card.versions.installed ? "; this computer has " + card.versions.installed + "." : ".")
+          return card.versions.installed === card.versions.pinned
+            ? "This Nexthop pins a newer build of its engine " + card.versions.pinned + "."
+            : "Nexthop's engine " + card.versions.pinned + " is out"
+              + (card.versions.installed ? "; this computer has " + card.versions.installed + "." : ".")
         if (card.status === "update-plugin")
           return "This engine speaks a newer format than this Nexthop reads. Update the "
             + "plugin:\nomarchy plugin update io.github.x3me.nexthop"
