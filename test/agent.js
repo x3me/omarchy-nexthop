@@ -15,8 +15,8 @@ const names = [
   "apNames", "recentPoints", "historyPoints", "appsOf", "socketsOf",
   "NEXTHOP_MODULES", "defaultsDue", "moduleOf", "retireFacts", "waitWords",
   "settingSwitch", "trayHiddenByNexthop", "BANDS", "rowBand", "hasIndex", "thinHour",
-  "bandCells", "SOURCES", "chooseSource", "sourceName", "engineExit", "engineBackoff",
-  "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord",
+  "bandCells", "SOURCES", "sourceName", "ENGINE_RUN_ARGS", "engineExit", "engineBackoff",
+  "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord", "lockAnswer", "orphanFacts", "carryOver", "reportCopyable",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -227,11 +227,7 @@ equal(A.moduleOf(modules, "peak").cost.indexOf("400 MB") >= 0, true, "a module b
 equal(A.moduleOf(modules, "nope"), null, "an unknown one");
 
 // ---- the session's source and the engine's exits ---------------------------------------
-equal(A.chooseSource(null), "engine", "no HopSense: the engine");
-equal(A.chooseSource({ running: false }), "engine", "HopSense installed, not running: the engine");
-equal(A.chooseSource({ running: true, agent_version: "0.1.90" }), "hopsense",
-      "HopSense running, even too old for this plugin: it measures, so it is read");
-equal(A.chooseSource({ running: "yes" }), "engine", "only a true running counts");
+equal(A.ENGINE_RUN_ARGS.slice(0, 2), ["run", "--headless"], "the engine is run headless");
 equal([A.engineExit(127), A.engineExit(3), A.engineExit(4), A.engineExit(0), A.engineExit(1), A.engineExit(101)],
       ["missing", "waiting", "yielded", "failed", "failed", "failed"], "engine exits");
 equal([A.ENGINE_EXIT_LOCKED, A.ENGINE_EXIT_YIELD], [3, 4], "the engine's own codes (its yielding.rs)");
@@ -251,14 +247,46 @@ equal(A.shellWord("/home/ana/.local/state/nexthop"), "/home/ana/.local/state/nex
 equal(A.shellWord("/home/an a/.local/state/nexthop"), "'/home/an a/.local/state/nexthop'", "a space: quoted");
 equal(A.shellWord("/h/o'b/x"), "'/h/o'\\''b/x'", "a quote inside: closed and reopened");
 
+equal([A.lockAnswer("held 4242\n"), A.lockAnswer("free"), A.lockAnswer("unknown"), A.lockAnswer(""), A.lockAnswer("HELD")],
+      ["held", "free", "unknown", "unknown", "unknown"], "HopSense's lock, by its helper's first word");
+equal(A.orphanFacts("owned 12\nelsewhere 34\nstopped 56\nstill 78\nstill x\nnoise 9\n"),
+      { owned: [12], elsewhere: [34], stopped: [56], still: [78] }, "who holds the engine's lock");
+equal(A.waitingWords("not-running", "engine", "old-running").head, "WAITING FOR THE OLD ENGINE", "nexthopd not gone");
+equal(A.waitingWords("not-running", "engine", "elsewhere").head, "ENGINE RUNNING ELSEWHERE", "held elsewhere, no reading");
+
+// ---- Nexthop 0.2's settings, carried once ------------------------------------------------
+{
+  const none = { plan_down_mbps: null, plan_up_mbps: null, check_interval_min: null, metered_checks: false };
+  const legacy = { planDownMbps: 300, planUpMbps: 50, contentSpeedIntervalMin: 120, contentSpeed: false, meteredCare: false };
+  equal(A.carryOver(legacy, none, "hopsense"), null, "HopSense: nothing written, whatever 0.2 had");
+  equal(A.carryOver(legacy, Object.assign({}, none, { metered_checks: false }), "hopsense"), null,
+        "HopSense set to off stays off: never written over");
+  const w = A.carryOver(legacy, none, "engine");
+  equal(w, [["plan_down_mbps", 300], ["plan_up_mbps", 50]],
+        "engine: the plan only; 0.2's checks off carry no interval");
+  equal(w.some((x) => x[0] === "metered_checks"), false, "contentSpeed=false, meteredCare=false: no metered consent");
+  equal(A.carryOver(Object.assign({}, legacy, { contentSpeed: true }), none, "engine").map((x) => x[0]),
+        ["plan_down_mbps", "plan_up_mbps", "check_interval_min"], "checks on: the interval too");
+  equal(A.carryOver({ meteredCare: false, contentSpeed: true }, none, "engine"), [],
+        "meteredCare=false alone: nothing, metered_checks never");
+  equal(A.carryOver(legacy, { plan_down_mbps: 100, plan_up_mbps: 20, check_interval_min: 90, metered_checks: false }, "engine"), [],
+        "the engine's own values are never written over");
+  equal(A.carryOver({ planDownMbps: "x", planUpMbps: -5 }, none, "engine"), [], "junk carries nothing");
+  equal(A.carryOver(legacy, null, "engine"), null, "no settings read yet: nothing yet");
+}
+equal([A.reportCopyable(0, "report", 3, 3), A.reportCopyable(0, "report", 3, 4), A.reportCopyable(1, "report", 3, 3),
+       A.reportCopyable(0, "", 3, 3)], [true, false, false, false],
+      "Copy report: only a whole report, still under the source it was asked of");
+
 // ---- the old engine ---------------------------------------------------------------------
-equal(A.retireFacts(""), { stopped: 0, still: 0, elsewhere: 0, unitOff: false, unitKept: false },
+equal(A.retireFacts(""), { stopped: 0, still: 0, stillPids: [], elsewhere: 0, unitOff: false, unitKept: false },
       "nothing found");
 equal(A.retireFacts("unit-stopped\nstopped 4242\n"),
-      { stopped: 1, still: 0, elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
+      { stopped: 1, still: 0, stillPids: [], elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
 equal(A.retireFacts("unit-off\nelsewhere 7\nunit-kept\n"),
-      { stopped: 0, still: 0, elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
+      { stopped: 0, still: 0, stillPids: [], elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
 equal(A.retireFacts("still 4242\n").still, 1, "one that would not stop");
+equal(A.retireFacts("still 4242\nstill x\n").stillPids, [4242], "and its pid, a number only");
 equal(A.retireFacts(null).stopped, 0, "no output");
 
 equal(A.waitWords("outage"), "the outage to end", "a wait in words");

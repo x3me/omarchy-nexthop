@@ -324,6 +324,58 @@ for (const m of ["aarch64", "arm64"]) {
     "a changed file in place: fetched and checked again", describe(r));
 }
 
+// ---- two at once: the rollback copy is never lost ----------------------------------------------
+// A stand-in mv first on PATH pauses an install between making its
+// `previous` link and renaming it into place (or fails that rename); a
+// `status` and a losing second install run in the pause. Neither may
+// touch the first install's temporaries, and when keeping the version
+// before fails, nothing is pruned.
+const pauseBin = path.join(root, "pause-bin");
+fs.mkdirSync(pauseBin);
+fs.writeFileSync(path.join(pauseBin, "mv"), "#!" + REAL.sh + "\n"
+  + 'for a in "$@"; do case $a in *.previous.new*)\n'
+  + '  if [ -n "${MV_PAUSE:-}" ]; then : > "$MV_PAUSE.paused"; while [ ! -e "$MV_PAUSE.go" ]; do sleep 0.05; done; fi\n'
+  + '  if [ -n "${MV_FAIL_PREVIOUS:-}" ]; then exit 1; fi ;;\n'
+  + "esac; done\nexec " + REAL.mv + ' "$@"\n', { mode: 0o755 });
+const waitFor = (f, ms) => {
+  for (let t = 0; t < ms; t += 50) { if (fs.existsSync(f)) return true; spawnSync(REAL.sleep, ["0.05"]); }
+  return false;
+};
+{
+  const h = home();
+  run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  const gate = path.join(root, "gate-" + n);
+  const out = path.join(root, "bg-" + n);
+  // The first install, in the background: its exit code lands in a file.
+  spawn(REAL.sh, ["-c", 'sh "$1" > "$2.out" 2> "$2.err"; echo $? > "$2.code"', "sh", local, out],
+    { env: { PATH: pauseBin + ":" + stubs + ":" + tools, HOME: h, STUB_LOG: root, CURL_DO: "file:" + good.file,
+             MV_PAUSE: gate }, stdio: "ignore", detached: false });
+  check(waitFor(gate + ".paused", 10000), "interleaving: the first install reached the rename of previous");
+  const st = run(local, { home: h, args: ["status"] });
+  const second = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(st.code === 0, "interleaving: status answers", describe(st));
+  check(second.code === 12 && JSON.stringify(second.out) === '["busy"]', "interleaving: the second install is busy", describe(second));
+  fs.writeFileSync(gate + ".go", "");
+  check(waitFor(out + ".code", 10000), "interleaving: the first install finished");
+  const code = fs.existsSync(out + ".code") ? fs.readFileSync(out + ".code", "utf8").trim() : "";
+  check(code === "0", "interleaving: the first install is done", code + " " + (fs.existsSync(out + ".err") ? fs.readFileSync(out + ".err", "utf8") : ""));
+  check(link(h, "current") === target(V, good.sum) && link(h, "previous") === target("0.1.97", older.sum)
+    && versionsIn(h).includes(`0.1.97-${older.sum}`),
+    "interleaving: the version before is kept as previous, its folder not pruned", snapshot(h));
+  check(strays(h).length === 0, "interleaving: no temporaries left", JSON.stringify(strays(h)));
+}
+{
+  const h = home();
+  run(localOldest, { home: h, env: { CURL_DO: "file:" + oldest.file } });
+  run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file, MV_FAIL_PREVIOUS: "1",
+    PATH: pauseBin + ":" + stubs + ":" + tools } });
+  check(link(h, "current") === target(V, good.sum), "previous not kept: the new engine is still current", snapshot(h));
+  check(versionsIn(h).includes(`0.1.97-${older.sum}`) && versionsIn(h).includes(`0.1.96-${oldest.sum}`),
+    "previous not kept: nothing pruned", JSON.stringify(versionsIn(h)));
+  check(/the one before/.test(r.err), "previous not kept: said", r.err);
+}
+
 // ---- a download that is not the engine ------------------------------------------------------
 for (const [label, script, served] of [
   ["mismatch", local, other.file],

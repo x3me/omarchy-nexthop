@@ -25,43 +25,41 @@ BarWidget {
 
   // ---- the session -----------------------------------------------------------
   //
-  // The plugin's Service chose this session's source and runs the engine
-  // (Session.qml); the built-in bar hands this widget the plugin's shell,
-  // through which it is reached. A bar that hands none (a replacement bar,
-  // a harness) gets a session of this widget's own, which chooses the same
-  // way and runs nothing.
-  // Looked for a few times in the first seconds (the Service may be made
-  // after this widget), and again whenever it goes (a plugin reload).
+  // The plugin's Service is the one owner of this session's source and runs
+  // the engine (Session.qml); the built-in bar hands this widget the
+  // plugin's shell, through which it is reached. This widget never chooses
+  // for itself: until it finds the Service it reads nothing, and a bar that
+  // hands no shell is told so (`noService`). Looked for every half second
+  // at first (the Service may be made after this widget), then every five,
+  // and again whenever it goes (a plugin reload). A look is one call, no
+  // process.
   property var service: null
-  property bool serviceLooked: false
   property int serviceTries: 0
+  readonly property bool noService: service === null && serviceTries >= 10
   function lookForService() {
     // The shell's PluginBarApi carries `shell`; a bar of another kind may not.
     var shell = root.bar ? root.bar["shell"] : null
     var s = shell && typeof shell.serviceFor === "function"
       ? shell.serviceFor("io.github.x3me.nexthop") : null
-    if (s) { root.service = s; root.serviceLooked = true }
+    if (s) root.service = s
   }
-  onServiceChanged: if (!service) { serviceTries = 0; serviceLooked = false }
+  onServiceChanged: if (!service) serviceTries = 0
   Timer {
-    interval: 500
+    interval: root.serviceTries < 10 ? 500 : 5000
     repeat: true
-    running: !root.serviceLooked
+    running: root.service === null
     onTriggered: {
       root.lookForService()
       root.serviceTries += 1
-      if (root.serviceTries >= 10) root.serviceLooked = true
     }
   }
-  Loader {
-    id: ownSession
-    active: root.serviceLooked && root.service === null
-    sourceComponent: Component { Session { supervise: false } }
-  }
-  readonly property var session: root.service || ownSession.item
+  readonly property var session: root.service
   readonly property string source: session ? String(session.source || "") : ""
   readonly property int sourceGen: session ? session.sourceGen : 0
   readonly property string engineState: session ? String(session.engineState || "") : ""
+  readonly property int engineHolder: session ? session.engineHolder : 0
+  readonly property var oldPids: session ? session.oldPids : []
+  readonly property bool retired: session ? session.retired === true : false
   readonly property var retireFacts: session ? session.retireFacts : null
   // A new source, or a new session: nothing of the old one's is shown or
   // believed again.
@@ -266,8 +264,10 @@ BarWidget {
       root.installStage = ""
       root.installOutcome = Agent.installOutcome(code)
       statusProc.running = true
+      // The Service starts it, or starts it again on the new version: the
+      // one owner of the engine, reached here through the shell.
       if (Agent.installFound(root.installOutcome) && root.session) {
-        if (root.source === "engine") root.session.restartEngine()
+        root.session.restartEngine()
         root.checkAgain()
       }
     }
@@ -511,6 +511,7 @@ BarWidget {
     foreground: root.stateColor
     useActiveColor: false
     tooltipText: {
+      if (root.noService) return "Nexthop: this bar does not reach Nexthop's service"
       var waiting = Agent.waitingWords(root.agentStatus, root.source, root.engineState)
       if (waiting && !root.agentReady) return waiting.tip
       if (!root.live) return "Nexthop: waiting"

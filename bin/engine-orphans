@@ -1,0 +1,92 @@
+#!/bin/sh
+# Who is running Nexthop's engine for this user, other than an engine this
+# shell is running now: usage `engine-orphans`, run by the session after its
+# engine found the engine's lock held (exit 3). One line per engine found:
+#
+#   owned <pid>      started by the shell that runs this script (its parent
+#                    is this script's parent): an engine the shell is still
+#                    closing after a reload; waited for, never signalled
+#   elsewhere <pid>  its parent is alive and is something else: another
+#                    session's shell, or a terminal where someone ran it;
+#                    named, left alone
+#   stopped <pid>    an orphan: its parent is gone (it was handed to init or
+#                    to the user's service manager, as when a shell is killed
+#                    outright), so no session supervises it any more and it
+#                    would keep the lock, and measure, for ever; stopped by
+#                    TERM, then KILL ten seconds on if still the same process,
+#                    and said only once it has exited
+#   still <pid>      an orphan that would not stop
+#
+# By identity, never by name (the plugin's security doctrine): a process is
+# looked at only when it is this user's, its first argument is exactly `run`,
+# and the kernel's own record of its executable (/proc/<pid>/exe) is a file
+# named nexthop-engine under ~/.local/share/nexthop-engine/versions/, a
+# version since removed included; its start time is checked again just before
+# each signal, so a pid used again in between is never signalled. HopSense's
+# own agent is never one of these. Exit 0.
+
+set -u
+
+root=${HOME:-/nonexistent}/.local/share/nexthop-engine/versions
+me=$(id -u)
+shell=$PPID
+
+start_ticks() {
+  head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f20
+}
+parent_of() {
+  head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f2
+}
+# gone <pid> <ticks> <tries>: exited (no longer there, a zombie, or another
+# process under the same pid), looking every 0.2 s at most <tries> times.
+gone() {
+  n=0
+  while [ "$n" -lt "$3" ]; do
+    st=$(head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f1)
+    case $st in '' | Z | X) return 0 ;; esac
+    [ "$(start_ticks "$1")" = "$2" ] || return 0
+    sleep 0.2 2>/dev/null || sleep 1
+    n=$((n + 1))
+  done
+  return 1
+}
+# An engine: argv exactly <program> run …, the program one of the versions.
+is_engine() {
+  f=/proc/$1/cmdline
+  [ "$(head -c 4096 "$f" 2>/dev/null | tr '\000' '\n' | sed -n 2p)" = run ] || return 1
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  exe=${exe% (deleted)}
+  case $exe in
+    "$root"/*/nexthop-engine) rest=${exe#"$root"/}; case ${rest%/nexthop-engine} in */*) return 1 ;; esac; return 0 ;;
+  esac
+  return 1
+}
+
+# One grep over every command line finds the few with an argument that is
+# exactly `run`; only those are looked at closely.
+for f in $(grep -lsxzF -- run /proc/[0-9]*/cmdline 2>/dev/null); do
+  p=${f%/cmdline}
+  pid=${p#/proc/}
+  case $pid in '' | *[!0-9]*) continue ;; esac
+  [ "$pid" = "$$" ] && continue
+  [ "$(stat -c %u "$p" 2>/dev/null)" = "$me" ] || continue
+  is_engine "$pid" || continue
+  ticks=$(start_ticks "$pid")
+  [ -n "$ticks" ] || continue
+  parent=$(parent_of "$pid")
+  if [ "$parent" = "$shell" ]; then
+    echo "owned $pid"
+    continue
+  fi
+  pcomm=$(head -c 64 "/proc/$parent/comm" 2>/dev/null)
+  if [ "$parent" != 1 ] && [ "$pcomm" != systemd ]; then
+    echo "elsewhere $pid"
+    continue
+  fi
+  [ "$(start_ticks "$pid")" = "$ticks" ] || continue
+  kill -TERM "$pid" 2>/dev/null || continue
+  if gone "$pid" "$ticks" 50; then echo "stopped $pid"; continue; fi
+  [ "$(start_ticks "$pid")" = "$ticks" ] && kill -KILL "$pid" 2>/dev/null
+  if gone "$pid" "$ticks" 10; then echo "stopped $pid"; else echo "still $pid"; fi
+done
+exit 0

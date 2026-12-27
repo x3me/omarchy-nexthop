@@ -12,11 +12,12 @@ the router owns the problem.
 **Since 0.3.0 Nexthop has its own engine.** The measuring is done by
 `nexthop-engine`: [HopSense](https://github.com/x3me/hopsense)'s open-source
 agent (MIT or Apache-2.0) built under Nexthop's name, one program that runs
-as your user, keeps its history on this computer and talks to no service.
+as your user and keeps its history on this computer, unenrolled by default:
+it sends its readings nowhere unless someone enrols it from a terminal.
 The plugin installs it when you press a button, runs it while your desktop
 runs, and reads it through its local, versioned interface. The plugin
 itself ships no binary, so what the marketplace reviews is QML, plain
-JavaScript and four short shell scripts; what the engine is, does and
+JavaScript and six short shell scripts; what the engine is, does and
 contacts is in [Its engine](#its-engine).
 
 ## Why you'd want it
@@ -48,8 +49,11 @@ contacts is in [Its engine](#its-engine).
   about once an hour, never over your own traffic, never on a phone's
   hotspot unless you say so. Nothing saturates your connection unless you
   press the button.
-- **Private by construction.** Everything it measures stays on your machine
-  — no account, no cloud, no telemetry. Even your own IP is shown masked, so
+- **Private by default.** The engine is unenrolled: what it measures stays
+  on your machine, with no account, cloud or telemetry, unless someone enrols
+  it from a terminal (`enrol`). If Nexthop reads HopSense instead, HopSense's
+  own enrolment applies: an enrolled HopSense uploads to its service. Even
+  your own IP is shown masked, so
   a screenshot of the panel is safe to post. The plugin's own contact with
   the outside world is asking, once a day, the repository you installed it
   from whether a newer version exists (the Setup tab, the cog, turns that
@@ -125,20 +129,26 @@ What the plugin puts on your computer, and everything it does with it.
   --headless` as its own child when your desktop shell starts, starts it
   again if it stops (waiting longer each time), and the shell stops it when
   the shell stops. A reload of the shell (a theme change) leaves a gap of a
-  few seconds. It never runs beside HopSense: if HopSense's agent is
-  running, the engine steps aside within a minute, and the panel offers
-  *Use HopSense*.
+  few seconds. It gives way to HopSense: it does not start while HopSense's
+  agent holds its lock, and stops within a minute of HopSense starting
+  (both may measure for up to that minute); the panel then offers *Use
+  HopSense*. An engine a killed shell left behind is found by its identity
+  and stopped at the next start; one the plugin cannot stop is named in the
+  panel, not retried for ever.
 - **What it contacts.** What HopSense's agent contacts, as its own
   [EGRESS.md](https://github.com/x3me/hopsense/blob/main/EGRESS.md) lists
   (the probes, the hourly speed check, the peak test when you ask), less
-  everything to do with updates and accounts. Nothing about you is sent
-  anywhere.
+  everything to do with updates. Unenrolled, as it is installed, it sends
+  no readings and nothing about you anywhere.
 - **Updates.** Only when a newer Nexthop pins a newer engine: the panel
   then says so and offers *Update engine*, the same checked download. A
   failed update keeps the engine you had.
 - **Removing it.** `omarchy plugin remove io.github.x3me.nexthop` stops it
-  with the plugin; the files go with
+  with the plugin (disabling the plugin does too). Then, once
+  `pgrep -af /nexthop-engine/` prints nothing, its files go with
   `rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine`.
+  Not before: a running engine holds a lock in its state folder, and
+  removing the folder under it would let a second engine start beside it.
 - **From source instead.** Build HopSense's agent from its public
   repository at the commit exported for that release, with
   `HOPSENSE_BRAND=nexthop-engine`, as HopSense's own build notes describe,
@@ -184,8 +194,8 @@ The first time the new plugin runs:
 starts, Nexthop reads HopSense instead, says so in the panel header and in
 Setup, and installs and runs nothing. It does not switch between the two on
 its own: if HopSense stops or is removed, the panel offers *Use Nexthop's
-engine*; if HopSense starts while the engine runs, the engine steps aside
-and the panel offers *Use HopSense*. Each keeps its own history and
+engine*; if HopSense starts while the engine runs, the engine stops within
+a minute and the panel offers *Use HopSense*. Each keeps its own history and
 settings. With HopSense 0.1.97 or later its own tray icon is hidden in
 Nexthop's name while this widget is on the bar, said once, with *Show it*.
 
@@ -293,19 +303,22 @@ nobody once the panel is closed. History comes from short commands
 commands (`modules on|off`, `settings set`, `peak`). The shell never opens
 a file of the engine's.
 
-Four scripts in `bin/`, each plain POSIX sh:
+Six scripts in `bin/`, each plain POSIX sh:
 
 | script | what it does |
 |---|---|
 | `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead |
 | `bin/install-engine` | on a press of *Install Nexthop's engine* or *Update engine* only: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed |
-| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, and waits until it has exited; run at every shell start, and finds nothing once done |
+| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, and waits until it has exited (exit 1 if one would not stop: no engine starts until it has); run at every shell start, and finds nothing once done |
+| `bin/hopsense-running` | says whether HopSense's agent holds its own lock, from the kernel's table of locks, taking nothing |
+| `bin/engine-orphans` | after the engine found its own lock held: names the holder, and stops one a killed shell left behind, by identity |
 | `bin/nexthop-update-check` | asks the repository you installed from whether a newer Nexthop exists (`git ls-remote`, read-only); once a day |
 
 ## Remove
 
 ```bash
-omarchy plugin remove io.github.x3me.nexthop
+omarchy plugin remove io.github.x3me.nexthop       # stops the engine
+pgrep -af /nexthop-engine/                          # must print nothing before the next line
 rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine   # the engine and its history
 ```
 

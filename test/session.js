@@ -1,91 +1,226 @@
-// The wiring of the session and its engine, read from the QML.
-//
-// Quickshell does not run here, so what the QML does with the rules
-// agent.js holds (and test/agent.js tests) is checked by reading it: the
-// commands it runs, the calls that may change the source, the reset number
-// every reply must carry, and the old history's check. The headless
-// harness and the runs on a test machine are where the behaviour itself was
-// watched (the running log).
+// The session, as behaviour: sessionlogic.js driven in node through whole
+// sequences of what happens to a session (a retirement that fails, a lock
+// held by an orphan, HopSense starting, a crash loop, a press), checking
+// what it does in return. Session.qml only carries those actions out; the
+// end of this file checks that it carries out every one, runs the three
+// helpers and the engine as named, and that the bar and the panel never
+// choose for themselves.
 
 const fs = require("fs");
 const path = require("path");
 
 const REPO = path.join(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(REPO, f), "utf8");
-// Comments set aside: a rule is in the code, not in what the code says.
-const code = (f) => read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "")).join("\n");
+const load = (f, names) => new Function(read(f) + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
+const L = load("sessionlogic.js", ["LOCK_TRIES", "initialState", "onStart", "onRetired", "onProbe", "onExit",
+  "onOrphans", "onTimer", "useHopSense", "useEngine", "restartEngine"]);
+const A = load("agent.js", ["engineExit", "engineBackoff", "retireFacts", "orphanFacts"]);
+
 const problems = [];
-function check(ok, label) { if (!ok) problems.push(label); }
+let checks = 0;
+function check(ok, label, detail) { checks++; if (!ok) problems.push(label + (detail ? "\n  " + JSON.stringify(detail) : "")); }
+const has = (acts, d, extra) => acts.some((a) => a.do === d && (!extra || Object.keys(extra).every((k) => a[k] === extra[k])));
+const starts = (acts) => acts.filter((a) => a.do === "start").length;
+const clean = A.retireFacts("");
+const exit = (s, code, ranMs) => L.onExit(s, code, ranMs || 1000, 0, A.engineExit, A.engineBackoff);
+const orphans = (s, text) => L.onOrphans(s, A.orphanFacts(text), A.engineBackoff);
 
+// A supervising session, started and settled on the engine.
+function engineSession() {
+  const s = L.initialState(true);
+  L.onStart(s);
+  L.onRetired(s, 0, clean, 0);
+  L.onProbe(s, "free", 0);
+  return s;
+}
+
+// ---- the start ---------------------------------------------------------------------
+{
+  const s = L.initialState(true);
+  check(JSON.stringify(L.onStart(s)) === '[{"do":"retire"}]', "a session begins by retiring nexthopd");
+  const r = L.onRetired(s, 0, clean, 0);
+  check(has(r, "probe") && !has(r, "start"), "retired: HopSense's lock is asked before anything starts", r);
+  const p = L.onProbe(s, "free", 0);
+  check(s.source === "engine" && s.gen === 1 && starts(p) === 1 && s.engine === "running",
+    "no HopSense: the engine, started once", p);
+}
+{
+  const s = L.initialState(true);
+  L.onStart(s); L.onRetired(s, 0, clean, 0);
+  const p = L.onProbe(s, "held", 0);
+  check(s.source === "hopsense" && starts(p) === 0, "HopSense holds its lock: read, and nothing started", p);
+}
+{
+  const s = L.initialState(true);
+  L.onStart(s); L.onRetired(s, 0, clean, 0);
+  const p = L.onProbe(s, "unknown", 0);
+  check(s.source === "engine" && starts(p) === 1, "a lock nobody can name: the engine (which gives way itself)", p);
+}
+{
+  const s = L.initialState(false);
+  L.onStart(s); L.onRetired(s, 0, clean, 0);
+  const p = L.onProbe(s, "free", 0);
+  check(s.source === "engine" && starts(p) === 0, "a session that does not supervise never starts the engine", p);
+  check(starts(L.useEngine(s, 0)) === 0 && starts(L.restartEngine(s, 0)) === 0 && starts(L.onTimer(s, "start", 0)) === 0,
+    "not by a press or a timer either");
+}
+
+// ---- retirement fails closed -----------------------------------------------------------
+for (const [label, code, text] of [
+  ["a nexthopd that would not stop", 1, "still 42\n"],
+  ["a failed helper", 2, ""],
+  ["a helper that could not run", 127, ""],
+  ["exit 0 yet still named", 0, "still 42\n"],
+]) {
+  const s = L.initialState(true);
+  L.onStart(s);
+  const r = L.onRetired(s, code, A.retireFacts(text), 0);
+  check(s.retire === "blocked" && has(r, "later", { what: "retire" }), label + ": not confirmed, asked again later", r);
+  const p = L.onProbe(s, "free", 0);
+  check(s.source === "engine" && starts(p) === 0 && s.engine === "old-running", label + ": the engine does not start", p);
+  check(starts(L.restartEngine(s, 0)) === 0 && starts(L.onTimer(s, "start", 0)) === 0, label + ": not by a press or a timer");
+  if (text) check(JSON.stringify(s.oldPids) === "[42]", label + ": its pid is kept to be named", s.oldPids);
+  const again = L.onRetired(s, 0, clean, 0);
+  check(s.retire === "ok" && starts(again) === 1 && s.engine === "running", label + ": once gone, the engine starts", again);
+}
+
+// ---- after an exit -------------------------------------------------------------------------
+{
+  const s = engineSession();
+  const e = exit(s, 127);
+  check(s.engine === "missing" && !has(e, "later"), "no engine installed: not started again", e);
+  const r = L.restartEngine(s, 0);
+  check(starts(r) === 1, "after an install, started at once", r);
+}
+{
+  const s = engineSession();
+  const e = exit(s, 4);
+  check(s.engine === "yielded" && !has(e, "later") && starts(e) === 0, "gave way to HopSense: not started again", e);
+  check(s.source === "engine", "and the source stays: only a press changes it");
+}
+{
+  const s = engineSession();
+  let later = 0;
+  for (let i = 0; i < 20; i++) {
+    const e = exit(s, 1, 500);
+    const l = e.find((a) => a.do === "later");
+    check(l && l.what === "start" && l.ms >= later, `crash ${i + 1}: started again, waiting no less`, e);
+    later = l ? l.ms : later;
+    L.onTimer(s, "start", 0);
+  }
+  check(later === 60000, "a crash loop is never given up on, at most a minute apart", later);
+  exit(s, 1, 61000);
+  check(s.failures === 1, "a minute of running begins the count again", s.failures);
+}
+
+// ---- the engine's lock held: owned, orphaned, elsewhere ----------------------------------------
+{
+  const s = engineSession();
+  const e = exit(s, 3);
+  check(has(e, "orphans") && !has(e, "later"), "exit 3: who holds the lock is asked first", e);
+  const o = orphans(s, "owned 500\n");
+  check(has(o, "later", { what: "start" }), "this shell's own engine, still closing: tried again", o);
+}
+{
+  const s = engineSession();
+  exit(s, 3);
+  const o = orphans(s, "stopped 600\n");
+  check(has(o, "later", { what: "start", ms: 1000 }), "an orphan of an earlier shell, stopped: started a second later", o);
+  check(starts(L.onTimer(s, "start", 0)) === 1 && s.engine === "running", "and it runs");
+}
+{
+  const s = engineSession();
+  const tries = [];
+  for (let i = 0; i < L.LOCK_TRIES + 3; i++) {
+    exit(s, 3);
+    const o = orphans(s, "elsewhere 700\n");
+    tries.push(has(o, "later") ? "again" : s.engine);
+    if (has(o, "later")) L.onTimer(s, "start", 0);
+  }
+  const named = tries.indexOf("elsewhere");
+  check(named === L.LOCK_TRIES - 1 && tries.slice(named).every((t) => t === "elsewhere"),
+    "a lock held elsewhere is tried a few times, then named and left alone: never retried for ever", tries);
+  check(s.holder === 700, "the holder is named", s.holder);
+  const r = L.restartEngine(s, 0);
+  check(starts(r) === 1 && s.waits === 0, "Check again tries again, counts begun anew", r);
+}
+{
+  const s = engineSession();
+  for (let i = 0; i < L.LOCK_TRIES + 2; i++) { exit(s, 3); orphans(s, ""); L.onTimer(s, "start", 0); }
+  check(s.engine === "elsewhere", "a lock held and nobody found: named too, not retried for ever", s.engine);
+}
+{
+  const s = engineSession();
+  exit(s, 3);
+  const o = orphans(s, "still 800\n");
+  check(s.engine === "blocked" && s.holder === 800 && has(o, "later", { what: "start", ms: 60000 }),
+    "an orphan that would not stop: said, and asked again each minute", o);
+}
+
+// ---- HopSense starts, crashes, goes -----------------------------------------------------------------
+{
+  const s = engineSession();
+  const p = L.onProbe(s, "held", 0);
+  check(has(p, "stop") && s.engine === "yielded" && s.source === "engine", "HopSense took its lock: the engine is stopped", p);
+  const e = exit(s, 0);
+  check(s.engine === "yielded" && starts(e) === 0, "and not started again when it has stopped", e);
+}
+{
+  const s = engineSession();
+  for (const answer of ["free", "unknown"]) {
+    const p = L.onProbe(s, answer, 0);
+    check(p.length === 0 && s.engine === "running",
+      `the lock ${answer} (a crashed HopSense's reading says nothing): the engine keeps running`, p);
+  }
+}
+{
+  const s = engineSession();
+  const u = L.useHopSense(s);
+  check(has(u, "stop") && s.source === "hopsense" && s.gen === 2, "Use HopSense: the engine stopped, HopSense read", u);
+  const e = exit(s, 0);
+  check(starts(e) === 0 && s.engine === "stopped", "the engine stays stopped under HopSense", e);
+  check(L.onProbe(s, "free", 0).length === 0 && s.source === "hopsense", "HopSense gone: no switch on its own");
+  check(starts(L.onTimer(s, "start", 0)) === 0, "and no timer starts the engine");
+  const b = L.useEngine(s, 0);
+  check(s.source === "engine" && s.gen === 3 && starts(b) === 1, "Use Nexthop's engine: back, started", b);
+}
+{
+  const s = engineSession();
+  const r = L.restartEngine(s, 0);
+  check(has(r, "stop") && starts(r) === 0, "an update while it runs: stopped first", r);
+  const e = exit(s, 0);
+  check(starts(e) === 1 && s.engine === "running", "then started on the new version", e);
+  check(s.gen === 1, "the source never changed for it");
+}
+
+// ---- Session.qml carries out every action, and nothing more -----------------------------------------
+const code = (f) => read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "")).join("\n");
 const session = code("Session.qml");
-const service = code("Service.qml");
-const bar = code("BarWidget.qml");
-const panel = code("Panel.qml");
-const card = code("SwitchCard.qml");
-
-// The Service is the session that supervises; the bar's own copy does not.
-check(/^Session \{\s*supervise: true\s*\}$/.test(service.replace(/^import.*$/gm, "").trim()),
-  "Service.qml is Session { supervise: true } and nothing else");
-check(/Session \{ supervise: false \}/.test(bar), "the bar's own session never supervises");
-check(/function startEngine\(\) \{\s*if \(!root\.supervise \|\| root\.source !== "engine"\) return/.test(session),
-  "the engine starts only in a supervising session reading the engine");
-
-// The commands: the engine as a direct child, HopSense only looked at.
-check(session.includes('command: ["sh", root.agentBin, "engine", "run", "--headless"]'),
-  "the engine runs as `bin/agent engine run --headless`");
-check(session.includes('command: ["sh", root.agentBin, "hopsense", "stream", "--v", String(Agent.CONTRACT), "live"]'),
-  "HopSense is only read, by its own stream");
-check(!/\bkill\b|\.signal\(|SIGTERM|SIGKILL|pkill/.test(session),
-  "the session signals nothing (stopping the engine is its Process's running = false)");
-const commands = (session.match(/command: \[[^\]]*\]/g) || []).map((c) => c.replace(/\s+/g, " "));
+for (const d of ["retire", "probe", "start", "stop", "orphans", "cancel", "later", "log"])
+  check(new RegExp('a\\.do === "' + d + '"').test(session), `Session.qml carries out "${d}"`);
+const commands = (session.match(/command: \[[^\]]*\][^\n]*/g) || []).map((c) => c.replace(/\s+/g, " "));
 check(JSON.stringify(commands) === JSON.stringify([
   'command: ["sh", root.pluginDir + "/bin/nexthop-retire", root.pluginDir]',
-  'command: ["sh", root.agentBin, "hopsense", "stream", "--v", String(Agent.CONTRACT), "live"]',
-  'command: ["sh", root.agentBin, "engine", "run", "--headless"]',
-]), "the session runs three commands and no other (never HopSense itself): " + JSON.stringify(commands));
-
-// The source changes in three places only: the first choice and two presses.
-const setters = session.match(/root\.setSource\(/g) || [];
-check(setters.length === 3, `setSource is called from three places (found ${setters.length})`);
-check(/if \(root\.source === ""\) \{\s*root\.setSource\(found \? "hopsense" : "engine"\)/.test(session),
-  "the probe chooses only while nothing is chosen");
-check(/\} else if \(found && root\.source === "engine" && root\.engineState === "running"\) \{\s*root\.stopEngine\(\)\s*root\.engineState = "yielded"\s*\}/.test(session),
-  "HopSense found while the engine runs stops the engine and changes no source");
-const exited = session.slice(session.indexOf("function engineExited"), session.indexOf("// HopSense looked for once a minute"));
-check(exited.length > 100 && !/setSource|useEngine|useHopSense/.test(exited),
-  "an engine exit never changes the source");
-check(/if \(why === "missing" \|\| why === "yielded"\) \{\s*root\.engineState = why\s*return\s*\}/.test(exited),
-  "no engine, or one that gave way, is not started again");
-
-// Every call names the source; every reply carries the reset number.
-check(bar.includes('function agentCommand(args) { return ["sh", root.agentBin, root.source].concat(args) }'),
-  "the bar's calls name the source");
-check(panel.includes('function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent", root.source].concat(args) }'),
-  "the panel's calls name the source");
-check(/'sh "\$1" "\$2" report --text --hours 24 \| wl-copy',\s*"sh", root\.pluginDir \+ "\/bin\/agent", root\.source\]/.test(panel),
-  "Copy report names the source");
-check(panel.includes("onStreamFinished: if (rd.askedGen === root.readGen) rd.answered(text)"),
-  "a read answered under another source is dropped");
-check(panel.includes("var q = root.writeQueue.filter(function (w) { return w.gen === root.readGen })")
-  && panel.includes('if (same && typeof then === "function") then(code)'),
-  "a queued write for another source is dropped, and a late one's follow-up too");
-check((bar.match(/if \(root\.streamGen !== root\.readGen\) return/g) || []).length === 2,
-  "the stream's lines and exit under another source are dropped");
-check(/onSourceGenChanged: root\.sourceReset\(\)/.test(bar) && /onSessionChanged: root\.sourceReset\(\)/.test(bar),
-  "a new source or session resets the reading");
-
-// Nexthop 0.2's history: offered for removal only where its own files are,
-// by its exact path, never the engine's folder.
-check(panel.includes(`'if [ -f "$1/history.db" ] || [ -f "$1/nexthopd.lock" ]; then echo yes; else echo no; fi'`),
-  "the old history is recognised by 0.2's own files, not by a folder of that name");
-check(/return base \+ "\/nexthop"\s*\n/.test(panel), "the old history's folder is 0.2's own, …/nexthop");
-check(card.includes('text: "rm -r " + Agent.shellWord(card.panel.stateDir)'),
-  "the removal line is the exact path, quoted when it needs to be");
-for (const f of fs.readdirSync(REPO).filter((x) => x.endsWith(".qml")))
-  check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
+  'command: ["sh", root.pluginDir + "/bin/hopsense-running"]',
+  'command: ["sh", root.pluginDir + "/bin/engine-orphans"]',
+  'command: ["sh", root.agentBin, "engine"].concat(Agent.ENGINE_RUN_ARGS)',
+]), "Session.qml runs the three helpers and the engine, nothing else", commands);
+check(!/\bkill\b|\.signal\(|pkill/.test(session), "Session.qml signals nothing itself");
+check(/^Session \{\s*supervise: true\s*\}$/.test(code("Service.qml").replace(/^import.*$/gm, "").trim()),
+  "the Service is the supervising session");
+const bar = code("BarWidget.qml");
+check(!/Session \{/.test(bar) && /readonly property var session: root\.service\n/.test(bar),
+  "the bar keeps no session of its own: the Service is the one owner");
+check(/root\.session\.restartEngine\(\)/.test(bar), "an install asks the Service to start the engine");
+const panel = code("Panel.qml");
+check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
+  && /if \(!Agent\.reportCopyable\(code, reportRead\.out, root\.reportGen, root\.readGen\)\)/.test(panel)
+  && (panel.match(/copyProc\.running = true/g) || []).length === 1,
+  "Copy report: read under one source, copied only if still that source's and whole");
+check(!/\| wl-copy/.test(panel), "no report is piped straight to the clipboard");
 
 if (problems.length) {
   for (const p of problems) console.error("FAIL " + p);
   process.exit(1);
 }
-console.log("session ok — the engine's command, one source a call, replies kept to their source, the old history by its files");
+console.log(`session ok — ${checks} checks: the start, retirement, exits, held locks, HopSense, presses`);

@@ -59,14 +59,15 @@ finish() {   # finish <code> <word> <sentence>
   exit "$1"
 }
 
+# What this run made and has not put in place yet, and only that: a
+# `status` or a second press that finds the lock held exits without
+# touching another run's files.
 stage=""
-root=""
+links=""
 cleanup() {
   if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
-  if [ -n "$root" ]; then rm -f "$root/.current.new" "$root/.previous.new"; fi
+  for l in $links; do rm -f "$l"; done
 }
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
 
 # roomy <folder>: false only when df says there is less than NEED_KB free.
 # A df that cannot say is no reason to refuse.
@@ -139,6 +140,8 @@ if [ "$mode" = status ]; then
   exit 0
 fi
 
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 [ "$(id -u)" != 0 ] || finish 1 failed "run this as your own user, not as root"
 [ -n "$PIN" ] || finish 7 arch-not-supported "Nexthop's engine is built for x86_64 and 64-bit ARM (aarch64) Linux, and this computer is $machine"
 pinned "$PIN" || finish 11 unpinned "this Nexthop was released before its engine was published; nothing to install yet"
@@ -154,17 +157,26 @@ digest_ok() {
   [ "${got%% *}" = "$PIN" ]
 }
 # switch: make the pinned version current with one rename, keep the one it
-# replaces as previous, and remove every other version.
+# replaces as previous, and only then remove every other version. The
+# links are made under names of this run's own (its pid), so no other run
+# can take or remove one half-way; if keeping the one before fails,
+# nothing is removed.
 switch() {
   old=""
   if [ -L "$current" ]; then old=$(readlink "$current" 2>/dev/null) || old=""; fi
-  rm -f "$root/.current.new"
-  if ! ln -s "$target" "$root/.current.new" || ! mv -f "$root/.current.new" "$current"; then
+  cur_tmp=$root/.current.new.$$
+  links="$links $cur_tmp"
+  if ! ln -s "$target" "$cur_tmp" || ! mv -f "$cur_tmp" "$current"; then
     finish 1 failed "could not make the new engine current; the one before stays"
   fi
   if [ -n "$old" ] && [ "$old" != "$target" ]; then
-    rm -f "$root/.previous.new"
-    ln -s "$old" "$root/.previous.new" && mv -f "$root/.previous.new" "$previous"
+    prev_tmp=$root/.previous.new.$$
+    links="$links $prev_tmp"
+    if ! ln -s "$old" "$prev_tmp" || ! mv -f "$prev_tmp" "$previous" \
+      || [ "$(readlink "$previous" 2>/dev/null)" != "$old" ]; then
+      printf 'install-engine: %s\n' "the new engine is current, but the one before could not be kept as previous, so nothing was removed" >&2
+      return 0
+    fi
   fi
   kept=""
   if [ -L "$previous" ]; then kept=$(readlink "$previous" 2>/dev/null) || kept=""; fi

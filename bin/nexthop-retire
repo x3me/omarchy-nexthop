@@ -29,13 +29,15 @@
 #   | unit-kept
 # `stopped` is said only once the process has exited.
 # Safe to run any number of times, by several callers at once: what is
-# already stopped is not found again. Exit 2 for a usage error, else 0.
+# already stopped is not found again. Exit 2 for a usage error, 1 when a
+# nexthopd of this plugin's is still running (`still`), else 0.
 
 set -u
 
 [ $# -eq 1 ] || { echo "usage: nexthop-retire <plugin folder>" >&2; exit 2; }
 here=$(cd "$1" 2>/dev/null && pwd -P) || { echo "no such folder: $1" >&2; exit 2; }
 me=$(id -u)
+left=0
 
 # Is this word a python interpreter, as argv[0] names one?
 is_python() {
@@ -148,6 +150,8 @@ for f in $candidates; do
   # same process, a KILL.
   if gone "$pid" "$ticks" 50; then echo "stopped $pid"; continue; fi
   [ "$(start_ticks "$pid")" = "$ticks" ] && kill -KILL "$pid" 2>/dev/null
-  if gone "$pid" "$ticks" 10; then echo "stopped $pid"; else echo "still $pid"; fi
+  if gone "$pid" "$ticks" 10; then echo "stopped $pid"; else echo "still $pid"; left=1; fi
 done
-exit 0
+# Not gone is a failure, not a fact among others: the session starts no
+# engine, and the panel offers no removal, until this exits 0.
+exit "$left"

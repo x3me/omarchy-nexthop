@@ -111,6 +111,7 @@ Panel {
   function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent", root.source].concat(args) }
   onReadGenChanged: {
     root.writeQueue = []
+    root.carrying = false
     root.history = null
     root.historyWindow = ""
     root.testsData = null
@@ -403,7 +404,10 @@ Panel {
     }
   }
   property bool switchDismissed: false
+  // Only once nexthopd is confirmed gone: while it runs, its history is
+  // still being written, and no removal may be offered.
   readonly property bool switchNoteDue: agentReady && oldData === "yes"
+    && !!(hostWidget && hostWidget.retired)
     && !switchDismissed && settingOf("switchTold", false) !== true
   readonly property var retireFacts: hostWidget ? hostWidget.retireFacts : null
 
@@ -450,20 +454,33 @@ Panel {
   // Nexthop's own settings that the agent now keeps: carried over once, at
   // the switch, and only where the agent has no value of its own, so a
   // choice made in HopSense is never written over.
+  // agent.js carryOver decides what; it is marked done only once every
+  // write has succeeded, so a write that failed is tried again next time.
+  property bool carrying: false
   function carryOverSettings() {
     if (!root.agentReady || !root.live.settings) return
-    if (root.settingOf("settingsCarried", false) === true) return
-    var s = root.live.settings
-    var down = Number(root.setting("planDownMbps", 0))
-    var up = Number(root.setting("planUpMbps", 0))
-    var every = Number(root.setting("contentSpeedIntervalMin", 60))
-    if (down > 0 && s.plan_down_mbps === null) root.setAgentSetting("plan_down_mbps", down)
-    if (up > 0 && s.plan_up_mbps === null) root.setAgentSetting("plan_up_mbps", up)
-    if (every > 60 && s.check_interval_min === null)
-      root.setAgentSetting("check_interval_min", every)
-    if (root.setting("meteredCare", true) === false && s.metered_checks === false)
-      root.setAgentSetting("metered_checks", "on")
-    root.writeSetting("settingsCarried", true)
+    if (root.carrying || root.settingOf("settingsCarried", false) === true) return
+    var writes = Agent.carryOver({
+      planDownMbps: root.setting("planDownMbps", 0),
+      planUpMbps: root.setting("planUpMbps", 0),
+      contentSpeedIntervalMin: root.setting("contentSpeedIntervalMin", 60),
+      contentSpeed: root.setting("contentSpeed", true),
+      meteredCare: root.setting("meteredCare", true),
+    }, root.live.settings, root.source)
+    if (writes === null) return
+    if (writes.length === 0) { root.writeSetting("settingsCarried", true); return }
+    root.carrying = true
+    var left = writes.length
+    var failed = false
+    for (var i = 0; i < writes.length; i++) {
+      root.agentWrite(["settings", "set", writes[i][0], String(writes[i][1])], function (code) {
+        if (code !== 0) failed = true
+        left -= 1
+        if (left > 0) return
+        root.carrying = false
+        if (!failed) root.writeSetting("settingsCarried", true)
+      })
+    }
   }
   // Later, not inside the change: the carry-over writes a setting that
   // switchNoteDue itself reads.
@@ -500,13 +517,47 @@ Panel {
 
   // A plain-text summary of the last 24 hours on the clipboard, for an ISP
   // ticket: the agent writes it, wl-copy carries it.
+  // Read first, under the source it was asked of, and copied only if that
+  // is still the source and the report came back whole: a report started
+  // before a switch never reaches the clipboard. The tab says Copied only
+  // once wl-copy has taken it.
+  property string reportState: ""   // "" | copying | copied | failed
+  property int reportGen: -1
   function copyReport() {
-    if (root.source === "") return
-    reportProc.command = ["sh", "-c", 'sh "$1" "$2" report --text --hours 24 | wl-copy',
-                          "sh", root.pluginDir + "/bin/agent", root.source]
-    reportProc.running = true
+    if (root.source === "" || reportRead.running || copyProc.running) return
+    root.reportGen = root.readGen
+    root.reportState = "copying"
+    reportRead.command = root.agentCommand(["report", "--text", "--hours", "24"])
+    reportRead.running = true
   }
-  Process { id: reportProc }
+  Process {
+    id: reportRead
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: reportRead.out = text
+    }
+    onExited: function (code, status) {
+      if (!Agent.reportCopyable(code, reportRead.out, root.reportGen, root.readGen)) {
+        root.reportState = "failed"
+        return
+      }
+      copyProc.text = reportRead.out
+      copyProc.stdinEnabled = true
+      copyProc.running = true
+    }
+  }
+  Process {
+    id: copyProc
+    property string text: ""
+    command: ["wl-copy"]
+    stdinEnabled: true
+    onRunningChanged: if (running) { copyProc.write(copyProc.text); copyProc.stdinEnabled = false }
+    onExited: function (code, status) {
+      root.reportState = code === 0 && root.reportGen === root.readGen ? "copied" : "failed"
+      copyProc.text = ""
+    }
+  }
 
   // ---- open / close --------------------------------------------------------
   function open() {
@@ -667,6 +718,7 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   text: {
+                    if (root.hostWidget && root.hostWidget.noService) return "NO SERVICE"
                     var waiting = Agent.waitingWords(root.agentStatus, root.source,
                       root.hostWidget ? root.hostWidget.engineState : "")
                     if (waiting && !root.agentReady) return waiting.head

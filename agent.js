@@ -343,12 +343,16 @@ function moduleOf(modulesDoc, name) {
  * both run the script at start, and either may find the work done.
  */
 function retireFacts(text) {
-    var out = { stopped: 0, still: 0, elsewhere: 0, unitOff: false, unitKept: false };
+    var out = { stopped: 0, still: 0, stillPids: [], elsewhere: 0, unitOff: false, unitKept: false };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length && i < 256; i++) {
         var w = lines[i].split(" ")[0];
         if (w === "stopped") out.stopped += 1;
-        else if (w === "still") out.still += 1;
+        else if (w === "still") {
+            out.still += 1;
+            var p = Number(lines[i].split(" ")[1]);
+            if (p > 0 && p < 4194304 && out.stillPids.length < 8) out.stillPids.push(Math.floor(p));
+        }
         else if (w === "elsewhere") out.elsewhere += 1;
         else if (w === "unit-stopped" || w === "unit-off") out.unitOff = true;
         else if (w === "unit-kept") out.unitKept = true;
@@ -534,18 +538,12 @@ function engineBehind(status) {
 
 // ---- the session's source ------------------------------------------------------------
 //
-// One source a session (Session.qml): HopSense when its agent is installed
-// and running for this user when the session starts, else Nexthop's own
+// One source a session (Session.qml, sessionlogic.js): HopSense when its
+// agent holds its own lock when the session starts, else Nexthop's own
 // engine. Never changed on its own (not on a quit, stale data, an old
 // version or an uninstall), only by a press: Use HopSense, Use Nexthop's
 // engine. Every call names it (bin/agent's first argument).
 var SOURCES = ["engine", "hopsense"];
-
-/** The source a session starts with, from HopSense's first `live` line
- *  (null when it has no agent, no stream, or said nothing in time). */
-function chooseSource(hopsenseLive) {
-    return hopsenseLive && hopsenseLive.running === true ? "hopsense" : "engine";
-}
 
 /** A source by name, for a person. */
 function sourceName(source) {
@@ -553,6 +551,33 @@ function sourceName(source) {
     if (source === "engine") return "Nexthop's engine";
     return "";
 }
+
+/** bin/hopsense-running's answer: "held" (HopSense's agent holds its own
+ *  lock), "free", or "unknown" (the lock's holder cannot be told apart). */
+function lockAnswer(text) {
+    var w = String(text || "").trim().split(/\s+/)[0];
+    return w === "held" || w === "free" ? w : "unknown";
+}
+
+/** bin/engine-orphans's facts: which engines hold this user's engine lock,
+ *  by how they were found: this shell's own (still closing), another
+ *  session's, an orphan stopped, or one that would not stop. */
+function orphanFacts(text) {
+    var out = { owned: [], elsewhere: [], stopped: [], still: [] };
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length && i < 64; i++) {
+        var m = /^(owned|elsewhere|stopped|still) ([0-9]{1,7})$/.exec(lines[i].trim());
+        if (m && out[m[1]].length < 8) out[m[1]].push(Number(m[2]));
+    }
+    return out;
+}
+
+// How the engine is run. TO DO when the engine's parent-death binding
+// lands (a `run` flag that ends the engine with the shell that started it,
+// even a shell killed outright): add it here, in the release that pins an
+// engine that takes it. Until then an engine a dead shell leaves behind is
+// found and stopped by bin/engine-orphans.
+var ENGINE_RUN_ARGS = ["run", "--headless"];
 
 // What `nexthop-engine run --headless` exits with, as Session reads it.
 var ENGINE_EXIT_LOCKED = 3;   // another engine of this user holds its lock
@@ -585,6 +610,12 @@ function engineBackoff(why, n) {
 function waitingWords(status, source, engineState) {
     if (source === "") return { head: "STARTING", tip: "Nexthop: starting" };
     if (source === "engine") {
+        if (engineState === "old-running")
+            return { head: "WAITING FOR THE OLD ENGINE", tip: "Nexthop: its old engine, nexthopd, has not stopped yet" };
+        if (engineState === "elsewhere" && status !== "ok")
+            return { head: "ENGINE RUNNING ELSEWHERE", tip: "Nexthop: its engine runs outside this session" };
+        if (engineState === "blocked" && status !== "ok")
+            return { head: "ENGINE BLOCKED", tip: "Nexthop: an engine left by an earlier session would not stop" };
         if (engineState === "yielded")
             return { head: "HOPSENSE IS MEASURING", tip: "Nexthop: HopSense is measuring; Nexthop's engine stepped aside" };
         if (status === "missing") return { head: "ENGINE NOT INSTALLED", tip: "Nexthop: its engine is not installed" };
@@ -612,4 +643,32 @@ function shellWord(p) {
     var s = String(p || "");
     if (/^[A-Za-z0-9_\/.,:+@%=-]+$/.test(s)) return s;
     return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+/** A report read for Copy report may go to the clipboard: it came back
+ *  whole (exit 0, some text) and under the source still read, the reset
+ *  number it was asked under. */
+function reportCopyable(code, text, askedGen, nowGen) {
+    return code === 0 && typeof text === "string" && text.length > 0 && askedGen === nowGen;
+}
+
+/** Nexthop 0.2's own settings, as writes for the engine: the
+ *  `settings set` pairs to make, [] when there is nothing to carry, null
+ *  when the source is not the engine (HopSense's settings are its own and
+ *  are never written over). Only where the engine has no value of its own
+ *  (null), and only what 0.2 asked of a person in so many words: the plan's
+ *  speeds, and the check's interval while 0.2's checks were on. Never
+ *  `metered_checks`: 0.2's "go easy on hotspots" off, or its speed check
+ *  off, is no consent to checks on a metered link. */
+function carryOver(old, agent, source) {
+    if (source !== "engine" || !agent || typeof agent !== "object") return null;
+    var o = old || {};
+    var out = [];
+    var down = Number(o.planDownMbps || 0), up = Number(o.planUpMbps || 0);
+    var every = Number(o.contentSpeedIntervalMin || 60);
+    if (isFinite(down) && down > 0 && agent.plan_down_mbps === null) out.push(["plan_down_mbps", down]);
+    if (isFinite(up) && up > 0 && agent.plan_up_mbps === null) out.push(["plan_up_mbps", up]);
+    if (o.contentSpeed !== false && isFinite(every) && every > 60 && agent.check_interval_min === null)
+        out.push(["check_interval_min", every]);
+    return out;
 }

@@ -44,6 +44,12 @@ Column {
   readonly property bool installFailed: installOutcome !== "" && !Agent.installFound(installOutcome)
 
   readonly property bool yielded: source === "engine" && engineState === "yielded"
+  readonly property bool noService: !!(host && host.noService)
+  readonly property int holder: host ? host.engineHolder : 0
+  readonly property var oldPids: host && host.oldPids ? host.oldPids : []
+  // Said over the tabs as well: what keeps the engine from running.
+  readonly property bool engineHeld: source === "engine"
+    && (engineState === "old-running" || engineState === "elsewhere" || engineState === "blocked")
   readonly property bool needsInstall: source === "engine" && status === "missing" && !yielded
   readonly property bool needsUpdate: source === "engine" && !yielded
     && (engineBehind || status === "update-agent")
@@ -54,7 +60,7 @@ Column {
   // Shown while there is nothing to read, and as one line over the tabs
   // while the engine is behind.
   readonly property bool shown: (!panel.agentReady && status !== "" && source !== "")
-    || needsUpdate || yielded
+    || needsUpdate || yielded || engineHeld || noService
 
   spacing: Style.space(10)
 
@@ -106,7 +112,7 @@ Column {
 
   Words {
     small: true
-    text: card.source === "hopsense" ? "HOPSENSE" : "NEXTHOP'S ENGINE"
+    text: card.noService ? "NEXTHOP" : (card.source === "hopsense" ? "HOPSENSE" : "NEXTHOP'S ENGINE")
     color: card.panel.dim
     font.letterSpacing: 1
   }
@@ -115,10 +121,25 @@ Column {
     width: parent.width
     wrapMode: Text.WordWrap
     text: {
+      if (card.noService)
+        return "This bar does not hand Nexthop's widget its service, so nothing is "
+          + "read. Nexthop needs Omarchy's own bar."
       if (card.yielded)
         return "HopSense is running on this computer, so Nexthop's engine stepped "
-          + "aside: one of them measures at a time. HopSense keeps its own history "
-          + "and settings."
+          + "aside. HopSense keeps its own history and settings."
+      if (card.source === "engine" && card.engineState === "old-running")
+        return "Nexthop 0.2's engine, nexthopd, has not stopped"
+          + (card.oldPids.length ? " (pid " + card.oldPids.join(", ") + ")" : "")
+          + ", so the new engine waits for it, and looks again each minute."
+      if (card.source === "engine" && card.engineState === "elsewhere")
+        return "Another Nexthop engine already runs for this account"
+          + (card.holder ? " (pid " + card.holder + ")" : "")
+          + ", outside this desktop session. It was left alone; this panel shows what "
+          + "it measures."
+      if (card.source === "engine" && card.engineState === "blocked")
+        return "An engine left by an earlier session"
+          + (card.holder ? " (pid " + card.holder + ")" : "")
+          + " would not stop, so this one cannot start. It is asked again each minute."
       if (card.source === "engine") {
         if (card.installOutcome === "done" && card.status === "not-running")
           return Agent.installWords("done")

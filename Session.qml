@@ -1,34 +1,33 @@
 import QtQuick
 import Quickshell.Io
 import "agent.js" as Agent
+import "sessionlogic.js" as Logic
 
-// One shell session's choice of what measures, and, in the plugin's
-// Service, the engine it runs.
+// One shell session's choice of what measures, and the engine it runs.
 //
-// At start: Nexthop 0.2's nexthopd is retired, by identity, and waited for
-// (bin/nexthop-retire); then the source is chosen once. HopSense, when its
-// agent is installed and running for this user (its first `live` line says
-// so); else Nexthop's own engine. The choice holds for the session: nothing
-// here moves to the other source on its own, not on a quit, stale data, an
-// old version or an uninstall. A press does (useHopSense, useEngine), and
-// every call the panel makes names the source (bin/agent's first argument),
-// with replies from before a change thrown away (`sourceGen`).
+// What to do is sessionlogic.js's (driven whole in node by
+// test/session.js); this file only runs what it asks for and tells it
+// what happened:
+// - retire Nexthop 0.2's nexthopd and confirm it gone (bin/nexthop-retire,
+//   exit 0 and nothing `still`), else no engine starts and it is asked
+//   again each minute;
+// - ask whether HopSense's agent holds its own lock (bin/hopsense-running:
+//   the kernel's table of locks, never a reading a crashed agent leaves);
+//   the source is chosen once from that, and changed only by a press;
+// - run the engine as this shell's direct child, `nexthop-engine run
+//   --headless` through bin/agent, killed with the shell; after an exit 3
+//   ask who holds its lock (bin/engine-orphans: an orphan of an earlier
+//   shell is stopped by identity, one this shell is still closing is waited
+//   for, anything else is named after a few tries and left alone); after an
+//   exit 4 (it gave way to HopSense) or none installed, not again;
+// - while the engine runs, ask about HopSense's lock once a minute.
+// An external HopSense is never signalled.
 //
-// Supervision (`supervise`, the Service's copy only): the engine runs as a
-// direct child, `nexthop-engine run --headless`, and is killed with the
-// shell, so a reload leaves a gap rather than an orphan. It is started
-// again after every exit, with backoff, and never given up on, except:
-// exit 3, the lock is another engine's (the old shell's, still closing, or
-// one an abruptly dead shell left behind), so try again soon; exit 4,
-// HopSense's agent runs and the engine gave way, so not again: the panel
-// offers the switch. While the engine runs, HopSense is looked for once a
-// minute as well, and the engine stopped if it is there. An external
-// HopSense is never signalled.
+// The Service's copy (`supervise`) is the one owner of the source: the bar
+// and the panel read it through the shell and never choose for themselves.
 Item {
   id: root
 
-  // The Service's copy runs the engine; a bar that cannot reach the Service
-  // keeps a copy of its own that only chooses.
   property bool supervise: false
 
   readonly property string pluginDir: {
@@ -39,186 +38,126 @@ Item {
   }
   readonly property string agentBin: pluginDir + "/bin/agent"
 
-  // ---- the source --------------------------------------------------------------------
-  property string source: ""        // "" until chosen; engine | hopsense
-  property int sourceGen: 0         // one more at every change
+  // ---- the state the logic keeps, and what the panel reads ------------------
+  property var st: Logic.initialState(false)
+  property string source: ""
+  property int sourceGen: 0
+  property string engineState: ""
+  property int engineHolder: 0
+  property var oldPids: []
+  property bool retired: false        // nexthopd confirmed gone
   property var retireFacts: null
+  property string engineLast: ""      // its last line on stderr
+  property real startedAt: 0
 
-  function setSource(s) {
-    if (Agent.SOURCES.indexOf(s) < 0 || s === root.source) return
-    root.source = s
-    root.sourceGen += 1
-    if (root.supervise) console.info("nexthop: reading " + Agent.sourceName(s))
-  }
-  // Use HopSense: a press, once HopSense runs (the engine gave way, or the
-  // panel offers it). The engine is stopped first; it would give way anyway.
-  function useHopSense() {
-    if (root.source === "hopsense") return
-    root.stopEngine()
-    root.setSource("hopsense")
-  }
-  // Use Nexthop's engine: a press, when HopSense is gone or stopped.
-  function useEngine() {
-    if (root.source === "engine") { root.restartEngine(); return }
-    root.setSource("engine")
-    root.startEngine()
+  function publish() {
+    root.source = root.st.source
+    root.sourceGen = root.st.gen
+    root.engineState = root.st.engine
+    root.engineHolder = root.st.holder
+    root.oldPids = root.st.oldPids
+    root.retired = root.st.retire === "ok"
   }
 
+  function act(actions) {
+    for (var i = 0; i < actions.length; i++) {
+      var a = actions[i]
+      if (a.do === "retire") { if (!retire.running) retire.running = true }
+      else if (a.do === "probe") { if (!probe.running) probe.running = true }
+      else if (a.do === "start") { if (!engine.running) { root.startedAt = Date.now(); engine.running = true } }
+      else if (a.do === "stop") { if (engine.running) engine.running = false }
+      else if (a.do === "orphans") { if (!orphans.running) orphans.running = true }
+      else if (a.do === "cancel") later.stop()
+      else if (a.do === "later") { later.what = a.what; later.interval = a.ms; later.restart() }
+      else if (a.do === "log") { if (root.supervise) console.info("nexthop: " + a.text) }
+    }
+    root.publish()
+  }
+
+  // ---- presses --------------------------------------------------------------
+  function useHopSense() { root.act(Logic.useHopSense(root.st)) }
+  function useEngine() { root.act(Logic.useEngine(root.st, Date.now())) }
+  // After an install or an update, and Check again: the current version.
+  function restartEngine() { root.act(Logic.restartEngine(root.st, Date.now())) }
+
+  // ---- the processes ----------------------------------------------------------
   Process {
     id: retire
+    property string out: ""
     command: ["sh", root.pluginDir + "/bin/nexthop-retire", root.pluginDir]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.retireFacts = Agent.retireFacts(text)
+      onStreamFinished: retire.out = text
     }
-    onExited: root.probeHopSense()
+    onExited: function (code, status) {
+      root.retireFacts = Agent.retireFacts(retire.out)
+      root.act(Logic.onRetired(root.st, code, root.retireFacts, Date.now()))
+    }
   }
 
-  // HopSense running? Its own stream's first line says: the agent writes
-  // `running` while it is. The stream is stopped once that line is read.
-  property bool probing: false
-  property var probeAnswer: null
   Process {
     id: probe
-    command: ["sh", root.agentBin, "hopsense", "stream", "--v", String(Agent.CONTRACT), "live"]
-    stdout: SplitParser {
-      splitMarker: "\n"
-      onRead: function (line) {
-        var r = Agent.parseLine(line)
-        if (!r || r.key !== "live") return
-        root.probeAnswer = r.doc
-        probe.running = false
-      }
+    property string out: ""
+    command: ["sh", root.pluginDir + "/bin/hopsense-running"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: probe.out = text
     }
-    onExited: root.probeDone()
-  }
-  Timer {
-    id: probeTimeout
-    interval: 8000
-    onTriggered: if (probe.running) probe.running = false
-  }
-  function probeHopSense() {
-    if (probe.running) return
-    root.probeAnswer = null
-    root.probing = true
-    probeTimeout.restart()
-    probe.running = true
-  }
-  function probeDone() {
-    probeTimeout.stop()
-    root.probing = false
-    var found = Agent.chooseSource(root.probeAnswer) === "hopsense"
-    root.probeAnswer = null
-    if (root.source === "") {
-      root.setSource(found ? "hopsense" : "engine")
-      if (root.source === "engine") root.startEngine()
-    } else if (found && root.source === "engine" && root.engineState === "running") {
-      // HopSense started while the engine ran: one of them measures.
-      root.stopEngine()
-      root.engineState = "yielded"
+    onExited: function (code, status) {
+      root.act(Logic.onProbe(root.st, code === 0 ? Agent.lockAnswer(probe.out) : "unknown", Date.now()))
     }
   }
 
-  // ---- the engine ----------------------------------------------------------------------
-  // "" | running | waiting (exit 3) | restarting | yielded (exit 4) | missing
-  // (none installed) | stopped (by a press)
-  property string engineState: ""
-  property string engineLast: ""     // its last line on stderr, for a person
-  property int engineFailures: 0
-  property int engineWaits: 0
-  property real engineStartedAt: 0
-  property bool stopping: false
-  property bool startAfterStop: false
-  readonly property int engineRetryS: Math.round(restartTimer.interval / 1000)
+  Process {
+    id: orphans
+    property string out: ""
+    command: ["sh", root.pluginDir + "/bin/engine-orphans"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: orphans.out = text
+    }
+    onExited: function (code, status) {
+      root.act(Logic.onOrphans(root.st, Agent.orphanFacts(orphans.out), Agent.engineBackoff))
+    }
+  }
 
   Process {
     id: engine
-    command: ["sh", root.agentBin, "engine", "run", "--headless"]
+    command: ["sh", root.agentBin, "engine"].concat(Agent.ENGINE_RUN_ARGS)
     // Read and dropped: a closed pipe would end a program that writes to it.
     stdout: SplitParser { splitMarker: "\n"; onRead: function (line) {} }
     stderr: SplitParser {
       splitMarker: "\n"
       onRead: function (line) { root.engineLast = String(line || "").slice(0, 300) }
     }
-    onExited: function (code, status) { root.engineExited(code) }
+    onExited: function (code, status) {
+      root.act(Logic.onExit(root.st, code, Date.now() - root.startedAt, Date.now(),
+                            Agent.engineExit, Agent.engineBackoff))
+    }
   }
+
   Timer {
-    id: restartTimer
+    id: later
+    property string what: ""
     repeat: false
-    onTriggered: root.startEngine()
+    onTriggered: root.act(Logic.onTimer(root.st, later.what, Date.now()))
   }
 
-  function startEngine() {
-    if (!root.supervise || root.source !== "engine") return
-    restartTimer.stop()
-    if (engine.running) return
-    root.engineState = "running"
-    root.engineStartedAt = Date.now()
-    engine.running = true
-    console.info("nexthop: engine started")
-  }
-  function stopEngine() {
-    restartTimer.stop()
-    if (!engine.running) return
-    root.stopping = true
-    engine.running = false
-  }
-  // After an install or an update: the current version, from now.
-  function restartEngine() {
-    if (!root.supervise || root.source !== "engine") return
-    if (engine.running) {
-      root.startAfterStop = true
-      root.stopEngine()
-    } else {
-      root.engineFailures = 0
-      root.engineWaits = 0
-      root.startEngine()
-    }
-  }
-
-  function engineExited(code) {
-    var ranMs = Date.now() - root.engineStartedAt
-    // One line an exit, in the shell's log: rare, and the only record of
-    // what the supervisor saw.
-    console.info("nexthop: engine exited " + code + " after " + Math.round(ranMs / 1000) + " s ("
-      + (root.stopping ? "stopped" : Agent.engineExit(code)) + ")")
-    if (root.stopping) {
-      root.stopping = false
-      root.engineState = root.engineState === "yielded" ? "yielded" : "stopped"
-      if (root.startAfterStop) {
-        root.startAfterStop = false
-        root.engineFailures = 0
-        root.engineWaits = 0
-        root.startEngine()
-      }
-      return
-    }
-    var why = Agent.engineExit(code)
-    // A minute of running wipes the slate: the next failure waits 2 s.
-    if (ranMs > 60000) { root.engineFailures = 0; root.engineWaits = 0 }
-    if (why === "missing" || why === "yielded") {
-      root.engineState = why
-      return
-    }
-    if (why === "waiting") root.engineWaits += 1
-    else root.engineFailures += 1
-    root.engineState = why === "waiting" ? "waiting" : "restarting"
-    restartTimer.interval = Agent.engineBackoff(why,
-      why === "waiting" ? root.engineWaits : root.engineFailures)
-    restartTimer.restart()
-  }
-
-  // HopSense looked for once a minute while the engine runs.
+  // HopSense's lock asked once a minute while the engine runs.
   Timer {
     interval: 60000
     repeat: true
     running: root.supervise && root.source === "engine" && root.engineState === "running"
-    onTriggered: root.probeHopSense()
+    onTriggered: root.act(Logic.onTimer(root.st, "probe", Date.now()))
   }
 
-  Component.onCompleted: retire.running = true
+  Component.onCompleted: {
+    root.st = Logic.initialState(root.supervise)
+    root.act(Logic.onStart(root.st))
+  }
+  onSuperviseChanged: root.st.supervise = root.supervise
   Component.onDestruction: {
-    restartTimer.stop()
+    later.stop()
     if (engine.running) engine.running = false
   }
 }

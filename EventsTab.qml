@@ -175,7 +175,6 @@ Column {
     return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
-  property bool copied: false
 
   function describe(e) {
     // The leg an outage is charged to, said the way this panel always said
@@ -475,23 +474,23 @@ Column {
         id: copyText
         textFormat: Text.PlainText
         anchors.centerIn: parent
-        text: tab.copied ? "󰄬 Copied" : "󰆏 Copy report"
+        text: tab.panel.reportState === "copied" ? "󰄬 Copied"   // nf-md-check
+          : tab.panel.reportState === "copying" ? "󰆏 Copying…"   // nf-md-content_copy
+          : tab.panel.reportState === "failed" ? "󰆏 Not copied"   // nf-md-content_copy
+          : "󰆏 Copy report"   // nf-md-content_copy
         color: tab.panel.fg
         font.family: tab.panel.fontFamily
         font.pixelSize: Style.font.bodySmall
       }
       HoverHandler { id: copyHover }
       TapHandler {
-        onTapped: {
-          tab.panel.copyReport()
-          tab.copied = true
-          copiedReset.restart()
-        }
+        onTapped: tab.panel.copyReport()
       }
+      // Copied or not, said for two seconds, then the button again.
       Timer {
-        id: copiedReset
         interval: 2000
-        onTriggered: tab.copied = false
+        running: tab.panel.reportState === "copied" || tab.panel.reportState === "failed"
+        onTriggered: tab.panel.reportState = ""
       }
     }
   }

@@ -1,0 +1,59 @@
+#!/bin/sh
+# Does HopSense's own agent run for this user? Usage `hopsense-running`,
+# printing one word: `held <pid>` (its agent holds its lock), `free`, or
+# `unknown` (a lock on that file is held by a process it cannot be told
+# belongs to it). Changes nothing.
+#
+# Asked the way Nexthop's engine asks before it gives way: an agent holds a
+# write lock on agent.lock in its default state folder for as long as it
+# runs, and the kernel's table of locks (/proc/locks) shows it without this
+# script taking the lock (taking it, even for a moment, could make the
+# agent's own start fail as "already running"). A recent live.json, a pid in
+# a file or a binary on PATH all outlive a crashed agent; a lock does not.
+# The file is never created and never followed through a link.
+#
+# A table line is `<n>: <kind> <mode> <access> <pid> <maj>:<min>:<inode> …`,
+# the device in hex. A FLOCK write lock (the agent's kind) matches by the
+# inode and either the device or, where the file system reports another
+# device (btrfs), the pid the lock file names; an inode match with neither,
+# or a lock of another kind on it, is `unknown`, never `free`.
+
+set -u
+
+base=${XDG_STATE_HOME:-}
+case $base in /*) ;; *) base=${HOME:-/nonexistent}/.local/state ;; esac
+lock=$base/hopsense/agent.lock
+
+if [ -L "$lock" ] || [ ! -f "$lock" ]; then echo free; exit 0; fi
+ino=$(stat -c %i "$lock" 2>/dev/null) || { echo unknown; exit 0; }
+dev=$(stat -c %d "$lock" 2>/dev/null) || { echo unknown; exit 0; }
+maj=$(( ((dev >> 8) & 4095) | ((dev >> 32) & ~4095) ))
+min=$(( (dev & 255) | ((dev >> 12) & ~255) ))
+pid=$(head -c 32 "$lock" 2>/dev/null | head -n 1 | tr -cd '0-9' | head -c 10)
+[ -r /proc/locks ] || { echo unknown; exit 0; }
+
+head -c 4194304 /proc/locks 2>/dev/null | {
+  answer=free
+  while read -r _ kind _ access lpid place _; do
+    case $kind in FLOCK | OFDLCK | POSIX) ;; *) continue ;; esac
+    [ "$access" = WRITE ] || continue
+    [ "${place##*:}" = "$ino" ] || continue
+    # The agent's lock is a whole-file flock; any other lock on that inode
+    # is someone else's, or nobody's we can name.
+    if [ "$kind" != FLOCK ]; then answer=unknown; continue; fi
+    d=${place%:*}
+    case $d in *:*) ;; *) continue ;; esac
+    case ${d%%:*}${d#*:} in '' | *[!0-9a-fA-F]*) continue ;; esac
+    if [ "$((0x${d%%:*}))" = "$maj" ] && [ "$((0x${d#*:}))" = "$min" ]; then
+      answer="held $lpid"
+      break
+    fi
+    if [ -n "$pid" ] && [ "$lpid" = "$pid" ]; then
+      answer="held $lpid"
+      break
+    fi
+    answer=unknown
+  done
+  echo "$answer"
+}
+exit 0
