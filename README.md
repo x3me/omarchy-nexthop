@@ -15,7 +15,7 @@ source (MIT or Apache-2.0), running as your user, keeping its history on
 this computer. Nexthop is the bar entry and the panel you already know,
 reading the agent's local, versioned interface. The plugin itself measures
 nothing and ships no binary, so what the marketplace reviews is QML, plain
-JavaScript and three short shell scripts.
+JavaScript and four short shell scripts.
 
 ## Why you'd want it
 
@@ -48,10 +48,12 @@ JavaScript and three short shell scripts.
   press the button.
 - **Private by construction.** Everything it measures stays on your machine
   — no account, no cloud, no telemetry. Even your own IP is shown masked, so
-  a screenshot of the panel is safe to post. The plugin's only contact with
+  a screenshot of the panel is safe to post. The plugin's own contact with
   the outside world is asking, once a day, the repository you installed it
-  from whether a newer version exists; the Setup tab (the cog) turns that
-  off. What the agent contacts is listed in its own repository.
+  from whether a newer version exists (the Setup tab, the cog, turns that
+  off), and, only when you press *Install HopSense*, one download from
+  hopsense.net: the release this plugin pins, asked for by its SHA-256.
+  What the agent contacts is listed in its own repository.
 
 ## Made for Omarchy
 
@@ -64,24 +66,29 @@ launch.
 
 ## Install
 
-Two parts: the plugin, from Omarchy's marketplace, and HopSense's agent,
-which does the measuring.
-
 ```bash
 omarchy plugin add https://github.com/x3me/omarchy-nexthop.git --enable
 ```
 
-Then install HopSense from **[hopsense.net/omarchy](https://hopsense.net/omarchy)**.
-Until it is installed, the panel says so, links to that page and to the
-agent's source, and offers *Check again*. Nexthop needs HopSense 0.1.96 or
-later; an older agent is told to update, and an agent whose format this
-plugin does not read asks for the plugin to be updated. With HopSense
-0.1.97 or later the Events tab also shows the index over the last day and
-week, and Setup has HopSense's desktop alerts and, on Linux, a switch for
-HopSense's own bar icon; on 0.1.96 those are not shown.
+Then open the panel and press **Install HopSense**. HopSense's agent does
+the measuring, and that one press installs it: the release this plugin
+pins (about 9 MB from hopsense.net), checked against its SHA-256 before
+anything in it is opened, installed for your user with no root and no
+account, and connected to no service. Nothing runs until you press it.
+From then on the agent keeps itself up to date from HopSense's signed
+releases, so the pinned version is only the first. To do it by hand
+instead, follow **[hopsense.net/omarchy](https://hopsense.net/omarchy)**;
+the panel links there too, with the agent's source. Nexthop needs
+HopSense 0.1.96 or later; an older agent is told to update, and an agent
+whose format this plugin does not read asks for the plugin to be updated.
+With HopSense 0.1.97 or later the Events tab also shows the index over
+the last day and week, and Setup has HopSense's desktop alerts and, on
+Linux, a switch for HopSense's own bar icon; on 0.1.96 those are not
+shown.
 
-Requirements beyond HopSense: `wl-copy` for *Copy report*, and `git` for the
-daily update notice. Both are on a stock Omarchy.
+Requirements beyond HopSense: `wl-copy` for *Copy report*, `git` for the
+daily update notice, and `curl`, `tar` and `sha256sum` for the install
+button. All are on a stock Omarchy.
 
 | Latency, by leg | Speed |
 |---|---|
@@ -236,13 +243,14 @@ panel is closed. History comes from short commands (`query`, `events`,
 on|off`, `settings set`, `peak`). The shell never opens a file of the
 agent's.
 
-Three scripts in `bin/`, each plain POSIX sh:
+Four scripts in `bin/`, each plain POSIX sh:
 
 | script | what it does |
 |---|---|
 | `bin/agent` | runs your own `hopsense-agent` (from `PATH`, else `~/.local/bin`) with fixed arguments, or exits 127 when there is none |
 | `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity; run at every shell start, and finds nothing once done |
 | `bin/nexthop-update-check` | asks the repository you installed from whether a newer Nexthop exists (`git ls-remote`, read-only); once a day |
+| `bin/install-hopsense` | on a press of *Install HopSense* only: downloads the one HopSense release it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before anything in it is opened, and installs it for your user |
 
 ## Remove
 
