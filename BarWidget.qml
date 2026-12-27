@@ -183,6 +183,41 @@ BarWidget {
   }
   onUpdateCheckOnChanged: if (!updateCheckOn) pluginUpdate = ""
 
+  // ---- installing HopSense, on a press -----------------------------------------
+  //
+  // The card's Install HopSense button, and nothing else, runs
+  // bin/install-hopsense: one pinned release from hopsense.net, checked
+  // against its SHA-256 before anything in it is opened. Kept here rather
+  // than in the panel, so closing the panel does not cut an install off.
+  // The script prints its stage a line at a time and says its result in its
+  // exit code (agent.js `installOutcome`); an agent found is looked for at
+  // once, not after the stream's next retry.
+  property string installStage: ""     // downloading | checking | installing
+  property string installOutcome: ""   // the last run's, "" before one
+  readonly property bool installing: installProc.running
+  Process {
+    id: installProc
+    command: ["sh", root.pluginDir + "/bin/install-hopsense"]
+    stdout: SplitParser {
+      splitMarker: "\n"
+      onRead: function (line) {
+        var s = Agent.installStage(line)
+        if (s !== "") root.installStage = s
+      }
+    }
+    onExited: function (code, status) {
+      root.installStage = ""
+      root.installOutcome = Agent.installOutcome(code)
+      if (Agent.installFound(root.installOutcome)) root.checkAgain()
+    }
+  }
+  function installHopSense() {
+    if (installProc.running) return
+    root.installStage = ""
+    root.installOutcome = ""
+    installProc.running = true
+  }
+
   Component.onCompleted: {
     hasLabelSlot = ("labelText" in button)
     stateStream.running = true

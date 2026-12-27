@@ -7,10 +7,13 @@
 //   shell, no unpinned Rust install from a git URL or other remote git
 //   execution, no wildcard passwordless privilege rule, and no PID file in
 //   the shared temporary folder for privileged control. This plugin goes
-//   further and carries no download tool, no privilege escalation, no temporary-folder path
-//   and no Rust installer at all, not even as text (the marketplace's own
-//   scanner reads comments too): the agent it reads is installed from
-//   HopSense's own page, which this plugin links to and never runs.
+//   further: nothing piped into a shell anywhere, no privilege escalation,
+//   no temporary-folder path and no Rust installer at all, not even as text
+//   (the marketplace's own scanner reads comments too). The one download is
+//   bin/install-hopsense's, a release pinned by its SHA-256 and checked
+//   before it is opened (test/install.js); the download tool's name appears
+//   nowhere else but the words that describe it, and no script or QML file
+//   other than that one names it.
 // - No compiled artefact and no Python: the plugin is QML, plain JS and
 //   POSIX sh scripts a reviewer reads whole.
 
@@ -79,8 +82,17 @@ const TEXT = /\.(qml|js|json|md|yml|yaml|txt|csv)$|\.sh$/;
 // them finds nothing at all, this file included.
 const SELF = path.relative(REPO, __filename);
 const W = (...parts) => parts.join("");
+// The marketplace's own pre-check, as its compat-check.js writes it.
+const MARKETPLACE_PIPE = new RegExp("\\b(?:" + W("cu", "rl") + "|" + W("wg", "et") + ")\\b[^\\n|]*\\|\\s*(?:"
+  + W("su", "do") + "\\s+)?(?:ba|z|da)?" + W("s", "h") + "\\b", "i");
+// The one file that downloads, and the files whose words describe or test
+// it; the download tool's name anywhere else is a finding.
+const DOWNLOADER = "bin/install-hopsense";
+const TOOL_NAMED = new Set([DOWNLOADER, "README.md", "agent.js", "test/install.js"]);
+const TOOL = new RegExp("\\b" + W("cu", "rl") + "\\b");
 const BASELINE = [
-  [new RegExp("\\b(" + W("cu", "rl") + "|" + W("wg", "et") + ")\\b"), "a download tool"],
+  [MARKETPLACE_PIPE, "the marketplace's download-to-shell pattern"],
+  [new RegExp("\\b" + W("wg", "et") + "\\b"), "a download tool"],
   [new RegExp("\\|\\s*(" + W("su", "do") + "\\s+)?(ba|z|da)?" + W("s", "h") + "\\b"), "a pipe into a shell"],
   [new RegExp("\\b" + W("su", "do") + "\\b"), "privilege escalation"],
   [new RegExp("\\b" + W("NOPASS", "WD") + "\\b"), "a passwordless privilege rule"],
@@ -95,7 +107,8 @@ for (const p of tracked) {
     if (rel === SELF) continue;
     const text = fs.readFileSync(p, "utf8");
     scanned++;
-    for (const [re, what] of BASELINE) {
+    const rules = TOOL_NAMED.has(rel) ? BASELINE : BASELINE.concat([[TOOL, "a download tool"]]);
+    for (const [re, what] of rules) {
       const hit = re.exec(text);
       if (hit) {
         const line = text.slice(0, hit.index).split("\n").length;

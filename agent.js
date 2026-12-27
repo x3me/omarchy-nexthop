@@ -444,3 +444,60 @@ function hhmm(ts) {
     return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":"
         + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
 }
+
+// ---- installing HopSense, on a press -----------------------------------------
+//
+// bin/install-hopsense prints one word a line: the stage it is at, then its
+// result, which its exit code repeats. The code is what is believed (a run
+// cut off before its last word still ends in words); the stages are only
+// progress. test/install.js holds this table to the script's own.
+var INSTALL_STAGES = ["downloading", "checking", "installing"];
+var INSTALL_EXITS = {
+    0: "done", 1: "failed", 2: "usage", 3: "already-installed", 4: "no-curl",
+    5: "no-network", 6: "checksum-mismatch", 7: "arch-not-supported",
+    8: "disk-full", 9: "not-served", 10: "no-tool",
+};
+
+/** The stage a line of the script's output names, or "". */
+function installStage(line) {
+    var w = String(line || "").trim();
+    return INSTALL_STAGES.indexOf(w) >= 0 ? w : "";
+}
+
+/** The outcome an exit code says; any code the script does not use is a
+ *  run that did not finish. */
+function installOutcome(code) {
+    return Object.prototype.hasOwnProperty.call(INSTALL_EXITS, code)
+        ? INSTALL_EXITS[code] : "failed";
+}
+
+/** After these, there is an agent to look for at once. */
+function installFound(outcome) {
+    return outcome === "done" || outcome === "already-installed";
+}
+
+/** A stage, in the words beside the button. */
+function installStageWords(stage) {
+    var words = {
+        "downloading": "Downloading…",
+        "checking": "Checking…",
+        "installing": "Installing…",
+    };
+    return words[stage] || "";
+}
+
+/** An outcome, in one sentence for the card. */
+function installWords(outcome) {
+    var words = {
+        "done": "Installed. HopSense is starting.",
+        "already-installed": "HopSense is already installed on this computer.",
+        "no-network": "Could not reach hopsense.net. Check the connection, then try again.",
+        "not-served": "hopsense.net did not send the release. Try again later, or install it by hand.",
+        "checksum-mismatch": "The download did not match the release this Nexthop pins, so it was deleted and nothing was installed.",
+        "arch-not-supported": "HopSense is built for x86_64 and 64-bit ARM computers, and this one is neither.",
+        "no-curl": "This computer has no curl, which the download needs.",
+        "no-tool": "This computer lacks tar, gzip, sha256sum or mktemp, which the install needs.",
+        "disk-full": "Not enough free disk space: the install needs about 64 MB.",
+    };
+    return words[outcome] || "The install did not finish.";
+}

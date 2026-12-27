@@ -1,0 +1,174 @@
+#!/bin/sh
+# Installs HopSense's agent for this user when a person presses "Install
+# HopSense" in the panel, and does nothing else.
+#
+# One release is pinned here, by its version and by the SHA-256 of each
+# Linux archive. The archive is asked for by that digest, from hopsense.net,
+# into a private folder of its own, and checked against the digest before
+# anything in it is unpacked or run; a file that does not match is deleted.
+# Nothing here needs root, connects this computer to a service or asks for
+# an account, and everything lands under the home folder. Once installed,
+# the agent updates itself through HopSense's own signed releases, so the
+# pin sets only the first version a new user gets.
+#
+# The panel runs it with no arguments (fixed argv, as bin/agent) and reads
+# one word a line from stdout: the stage it is at (downloading, checking,
+# installing), then the result, which the exit code repeats:
+#
+#   0 done                1 failed               2 usage
+#   3 already-installed   4 no-curl              5 no-network
+#   6 checksum-mismatch   7 arch-not-supported   8 disk-full
+#   9 not-served         10 no-tool
+#
+# A sentence for a person goes to stderr.
+set -u
+
+# ---- the release -------------------------------------------------------------
+# Bump the three together when a HopSense release matters to the plugin:
+# the archives' digests, as HopSense's release lists them.
+readonly VERSION=0.1.97
+readonly SHA256_X86_64=642aeacd7f3edd62990da58fa5ca626b8d15ac4644c244b2ed8b4fc286e313fa
+readonly SHA256_AARCH64=381ffa2835ce65b68201b79cb5a2af434f6bc130a17901737832f3f5a4e9855d
+# Served by digest, immutable: the address names the file it must be.
+readonly ASSETS=https://hopsense.net/updates/assets
+
+# The archive is 9 MB and unpacks to 22 MB; room for both and the copy.
+readonly NEED_KB=65536
+
+say() { printf '%s\n' "$1"; }
+finish() {   # finish <code> <word> <sentence>
+  printf 'install-hopsense: %s\n' "$3" >&2
+  say "$2"
+  exit "$1"
+}
+
+work=""
+cleanup() {
+  if [ -n "$work" ] && [ -d "$work" ]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# roomy <folder>: false only when df says there is less than NEED_KB free.
+# A df that cannot say is no reason to refuse.
+roomy() {
+  kb=$(df -Pk "$1" 2>/dev/null | { read -r _ ; read -r _ _ _ a _ ; printf '%s' "${a:-}"; })
+  case $kb in '' | *[!0-9]*) return 0 ;; esac
+  [ "$kb" -ge "$NEED_KB" ]
+}
+no_room() {
+  finish 8 disk-full "not enough free disk space in $1: the install needs about $((NEED_KB / 1024)) MB"
+}
+
+[ "$#" -eq 0 ] || finish 2 usage "takes no arguments; the panel runs it as it is"
+[ "$(id -u)" != 0 ] || finish 1 failed "run this as your own user, not as root"
+case ${HOME:-} in
+  /*) [ -d "$HOME" ] || finish 1 failed "the home folder $HOME does not exist" ;;
+  *) finish 1 failed "HOME is not set" ;;
+esac
+
+# ---- already here? -------------------------------------------------------------
+# Where bin/agent looks: PATH first, then where HopSense installs itself.
+found=$(command -v hopsense-agent 2>/dev/null) || found=""
+for b in "$found" "$HOME/.local/bin/hopsense-agent"; do
+  case $b in
+    /*) if [ -f "$b" ] && [ -x "$b" ]; then
+          finish 3 already-installed "HopSense's agent is already installed: $b"
+        fi ;;
+  esac
+done
+
+# ---- this computer ---------------------------------------------------------------
+machine=$(uname -m 2>/dev/null) || machine=""
+[ "$(uname -s 2>/dev/null)" = Linux ] || machine="$(uname -s 2>/dev/null) $machine"
+case $machine in
+  x86_64 | amd64)
+    PIN=$SHA256_X86_64
+    TOP=hopsense-$VERSION-linux-x86_64 ;;
+  aarch64 | arm64)
+    PIN=$SHA256_AARCH64
+    TOP=hopsense-$VERSION-linux-arm64 ;;
+  *) finish 7 arch-not-supported "HopSense for Linux is built for x86_64 and 64-bit ARM (aarch64), and this computer is $machine" ;;
+esac
+
+command -v curl >/dev/null 2>&1 || finish 4 no-curl "this computer has no curl, which the download needs"
+for t in sha256sum tar gzip mktemp; do
+  command -v "$t" >/dev/null 2>&1 || finish 10 no-tool "this computer has no $t, which the install needs"
+done
+
+# ---- a private folder -------------------------------------------------------------
+# The session's runtime folder (this user's alone, in memory), else the
+# cache folder; a fresh, unguessable folder inside it, readable by no one
+# else, removed again on the way out whatever happens.
+owner() { ls -ldn "$1" 2>/dev/null | { read -r _ _ u _ ; printf '%s' "${u:-}"; }; }
+base=""
+r=${XDG_RUNTIME_DIR:-}
+case $r in
+  /*) if [ -d "$r" ] && [ ! -L "$r" ] && [ -w "$r" ] && [ "$(owner "$r")" = "$(id -u)" ]; then
+        base=$r
+      fi ;;
+esac
+if [ -z "$base" ]; then
+  base=${XDG_CACHE_HOME:-}
+  case $base in /*) ;; *) base=$HOME/.cache ;; esac
+  mkdir -p "$base" 2>/dev/null || finish 1 failed "could not make $base"
+fi
+roomy "$base" || no_room "$base"
+roomy "$HOME" || no_room "$HOME"
+umask 077
+work=$(mktemp -d "$base/nexthop-install.XXXXXXXX") || {
+  work=""
+  roomy "$base" || no_room "$base"
+  finish 1 failed "could not make a private folder in $base"
+}
+archive=$work/release.tar.gz
+
+# ---- the download ------------------------------------------------------------------
+# HTTPS only, redirects included, TLS 1.2 or later; an HTTP error is a
+# failure, not a page saved as the archive; never more than 64 MB; given
+# up when it cannot connect in 20 s, crawls under 2 KB/s for a minute or
+# runs past 15 minutes. -q first: no ~/.curlrc adds an option of its own.
+say downloading
+curl -q --silent --show-error --fail --proto =https --proto-redir =https --tlsv1.2 \
+  --location --max-redirs 3 --max-filesize 67108864 \
+  --connect-timeout 20 --speed-limit 2048 --speed-time 60 --max-time 900 \
+  --output "$archive" "$ASSETS/$PIN"
+rc=$?
+case $rc in
+  0) ;;
+  5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 60 | 92)
+    finish 5 no-network "could not reach hopsense.net (curl exit $rc)" ;;
+  22) finish 9 not-served "hopsense.net did not send HopSense $VERSION (curl exit 22)" ;;
+  23) roomy "$base" || no_room "$base"
+      finish 1 failed "could not save the download (curl exit 23)" ;;
+  63) rm -f "$archive"
+      finish 6 checksum-mismatch "the download is larger than HopSense $VERSION; deleted, nothing installed" ;;
+  *) finish 1 failed "the download stopped (curl exit $rc)" ;;
+esac
+
+# ---- the check, before anything in it is opened ---------------------------------------
+say checking
+got=$(sha256sum < "$archive" 2>/dev/null) || got=""
+got=${got%% *}
+if [ "$got" != "$PIN" ]; then
+  rm -f "$archive"
+  finish 6 checksum-mismatch "the download does not match HopSense $VERSION's checksum; deleted, nothing installed"
+fi
+
+# ---- unpacked, only now --------------------------------------------------------------
+say installing
+if ! mkdir "$work/unpacked" || ! tar -xzf "$archive" -C "$work/unpacked"; then
+  roomy "$base" || no_room "$base"
+  finish 1 failed "could not unpack the release"
+fi
+rm -f "$archive"
+release=$work/unpacked/$TOP
+if [ ! -f "$release/install.sh" ] || [ ! -f "$release/hopsense-agent" ] \
+  || [ ! -x "$release/hopsense-agent" ] || [ ! -f "$release/hopsense-panel" ]; then
+  finish 1 failed "the release does not hold HopSense's installer and agent"
+fi
+
+# ---- put in place -----------------------------------------------------------------------
+# HELD 2026-12-28: what puts the verified release in place waits on the
+# direction (HopSense's own installer, or an engine this plugin keeps).
+finish 1 failed "the install step is not built yet"
