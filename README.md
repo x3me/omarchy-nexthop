@@ -132,9 +132,10 @@ What the plugin puts on your computer, and everything it does with it.
   few seconds. It gives way to HopSense: it does not start while HopSense's
   agent holds its lock, and stops within a minute of HopSense starting
   (both may measure for up to that minute); the panel then offers *Use
-  HopSense*. An engine a killed shell left behind is found by its identity
-  and stopped at the next start; one the plugin cannot stop is named in the
-  panel, not retried for ever.
+  HopSense*. It is bound to the shell's life (`--with-parent`): if the
+  shell is killed outright, the engine stops by itself. One left behind by
+  an older engine is found by its identity and stopped at the next start;
+  one the plugin cannot stop is named in the panel, not retried for ever.
 - **What it contacts.** What HopSense's agent contacts, as its own
   [EGRESS.md](https://github.com/x3me/hopsense/blob/main/EGRESS.md) lists
   (the probes, the hourly speed check, the peak test when you ask), less

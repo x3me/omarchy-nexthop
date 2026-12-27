@@ -124,7 +124,7 @@ exec ${REAL.id} "$@"
 function engine(name, says) {
   const file = path.join(root, "engine-" + name);
   fs.writeFileSync(file, "#!" + REAL.sh + "\n"
-    + `case "$1" in --version) printf '%s\\n' "${says}"; exit 0 ;; esac\n`
+    + `case "$1" in --version) printf '%s\\n' "${says}"; exit 0 ;; ppid) echo "$PPID"; exit 0 ;; esac\n`
     + `echo "ran $*" >> "\${ENGINE_MARK:-/dev/null}"\n`, { mode: 0o644 });
   const sum = spawnSync(REAL.sha256sum, [file], { encoding: "utf8" }).stdout.split(" ")[0];
   return { file, sum };
@@ -492,6 +492,12 @@ for (const [rc, code, word] of [
   check(ag(["hopsense", "--version"]).status === 127, "agent: no HopSense is 127, never the engine instead");
   r = ag(["engine", "--version"]);
   check(r.status === 0 && /^Nexthop /.test(r.stdout), "agent: the engine once installed");
+  // bin/agent execs the engine: its parent is whoever ran bin/agent (the
+  // shell, for the Service), never a wrapper that would outlive it, which
+  // `--with-parent` needs.
+  r = ag(["engine", "ppid"]);
+  check(r.status === 0 && Number(r.stdout.trim()) === process.pid,
+    "agent: the engine's parent is bin/agent's caller (exec, no wrapper between)", r.stdout + " vs " + process.pid);
 }
 
 // ---- the panel's table is the script's ------------------------------------------------------------

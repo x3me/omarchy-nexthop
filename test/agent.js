@@ -227,7 +227,8 @@ equal(A.moduleOf(modules, "peak").cost.indexOf("400 MB") >= 0, true, "a module b
 equal(A.moduleOf(modules, "nope"), null, "an unknown one");
 
 // ---- the session's source and the engine's exits ---------------------------------------
-equal(A.ENGINE_RUN_ARGS.slice(0, 2), ["run", "--headless"], "the engine is run headless");
+equal(A.ENGINE_RUN_ARGS, ["run", "--headless", "--with-parent"],
+      "the engine is run headless, bound to the life of the shell that runs it");
 equal([A.engineExit(127), A.engineExit(3), A.engineExit(4), A.engineExit(0), A.engineExit(1), A.engineExit(101)],
       ["missing", "waiting", "yielded", "failed", "failed", "failed"], "engine exits");
 equal([A.ENGINE_EXIT_LOCKED, A.ENGINE_EXIT_YIELD], [3, 4], "the engine's own codes (its yielding.rs)");

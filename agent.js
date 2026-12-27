@@ -572,12 +572,14 @@ function orphanFacts(text) {
     return out;
 }
 
-// How the engine is run. TO DO when the engine's parent-death binding
-// lands (a `run` flag that ends the engine with the shell that started it,
-// even a shell killed outright): add it here, in the release that pins an
-// engine that takes it. Until then an engine a dead shell leaves behind is
-// found and stopped by bin/engine-orphans.
-var ENGINE_RUN_ARGS = ["run", "--headless"];
+// How the engine is run. `--with-parent` binds it to its parent's life (a
+// pidfd on the parent, else a check every 2 s): when the shell that runs it
+// ends, even killed outright, the engine stops by itself, and one whose
+// parent is already gone exits 2 before taking its lock. The parent must be
+// the shell itself: bin/agent `exec`s the engine, so no wrapper stays in
+// between to outlive the shell (test/install_engine.js holds it).
+// bin/engine-orphans stays, for an engine from before this flag.
+var ENGINE_RUN_ARGS = ["run", "--headless", "--with-parent"];
 
 // What `nexthop-engine run --headless` exits with, as Session reads it.
 var ENGINE_EXIT_LOCKED = 3;   // another engine of this user holds its lock
