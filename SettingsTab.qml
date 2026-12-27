@@ -7,10 +7,10 @@ import "agent.js" as Agent
 
 // The settings worth reaching without leaving the panel.
 //
-// Two owners. What HopSense measures, and how its speed check behaves, are
-// the agent's: they live in the agent's own store and are changed through
-// its commands (`hopsense-agent modules on|off`, `settings set`), so they
-// hold for HopSense's own window and terminal too. What the bar shows and
+// Two owners. What is measured, and how the speed check behaves, belong to
+// this session's source, Nexthop's engine or HopSense: they live in its own
+// store and are changed through its commands (`modules on|off`, `settings
+// set`), and the tab's first line says whose they are. What the bar shows and
 // whether this plugin looks for its own updates are the plugin's: they
 // live on the bar entry in ~/.config/omarchy/shell.json.
 //
@@ -124,7 +124,17 @@ Column {
     }
   }
 
-  // ---- what HopSense measures ------------------------------------------------
+  // Whose history and settings these are: the session's one source.
+  Label_ {
+    objectName: "settings-source"
+    width: parent.width
+    wrapMode: Text.WordWrap
+    text: tab.panel.source === "hopsense"
+      ? "HISTORY AND SETTINGS: HOPSENSE'S, IN ITS OWN APP"
+      : "HISTORY AND SETTINGS: NEXTHOP'S ENGINE'S"
+  }
+
+  // ---- what is measured ------------------------------------------------------
   Label_ { text: "MEASUREMENTS" }
 
   Repeater {
@@ -160,7 +170,7 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: !tab.panel.modulesData
-    text: "Reading HopSense's measurements…"
+    text: "Reading the measurements…"
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption
@@ -294,7 +304,7 @@ Column {
   Label_ { text: "NEXTHOP" }
 
   Row_ {
-    visible: tab.trayIcon !== null
+    visible: tab.trayIcon !== null && tab.panel.source === "hopsense"
     label: "HopSense's icon too"
     detail: tab.agentSettings && tab.agentSettings.tray_icon_by === "nexthop"
       ? "Hidden in Nexthop's name while this widget is on the bar."

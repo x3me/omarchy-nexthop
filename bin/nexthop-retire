@@ -4,9 +4,9 @@
 #
 # Until 0.2.74 the plugin ran a Python daemon, nexthopd, from its own folder:
 # spawned by the shell's service, or by an optional systemd user unit the
-# README showed how to install. From 0.3.0 HopSense's agent measures, and
-# the Python files are gone from the folder, so a nexthopd still running is
-# old code holding the old probes open, measuring twice.
+# README showed how to install. From 0.3.0 Nexthop's own engine (or HopSense)
+# measures, and the Python files are gone from the folder, so a nexthopd
+# still running is old code holding the old probes open, measuring twice.
 #
 # Authorised by identity, never by name (the plugin's security doctrine,
 # invariant 5): a process is stopped only when all of these hold, each read
@@ -25,7 +25,9 @@
 # left alone.
 #
 # Prints one line per fact (agent.js `retireFacts` reads them):
-#   stopped <pid> | elsewhere <pid> | unit-stopped | unit-off | unit-kept
+#   stopped <pid> | still <pid> | elsewhere <pid> | unit-stopped | unit-off
+#   | unit-kept
+# `stopped` is said only once the process has exited.
 # Safe to run any number of times, by several callers at once: what is
 # already stopped is not found again. Exit 2 for a usage error, else 0.
 
@@ -71,6 +73,21 @@ nexthopd_execstart() {
 # the last ')', since the command name before it may hold spaces.
 start_ticks() {
   head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f20
+}
+
+# gone <pid> <ticks> <tries>: true once that process has exited (no longer
+# there, a zombie waiting for its parent, or a new process under the same
+# pid), looking every 0.2 s at most <tries> times.
+gone() {
+  n=0
+  while [ "$n" -lt "$3" ]; do
+    st=$(head -c 4096 "/proc/$1/stat" 2>/dev/null | sed 's/.*) //' | cut -d' ' -f1)
+    case $st in '' | Z | X) return 0 ;; esac
+    [ "$(start_ticks "$1")" = "$2" ] || return 0
+    sleep 0.2 2>/dev/null || sleep 1
+    n=$((n + 1))
+  done
+  return 1
 }
 
 # ---- the systemd user unit -------------------------------------------------
@@ -124,6 +141,13 @@ for f in $candidates; do
     continue
   fi
   [ "$(start_ticks "$pid")" = "$ticks" ] || continue
-  kill -TERM "$pid" 2>/dev/null && echo "stopped $pid"
+  kill -TERM "$pid" 2>/dev/null || continue
+  # Stopped means exited, not signalled: the plugin starts its engine once
+  # this returns, and two engines probing at once is what this prevents.
+  # It closes its history first, so it has ten seconds; then, still the
+  # same process, a KILL.
+  if gone "$pid" "$ticks" 50; then echo "stopped $pid"; continue; fi
+  [ "$(start_ticks "$pid")" = "$ticks" ] && kill -KILL "$pid" 2>/dev/null
+  if gone "$pid" "$ticks" 10; then echo "stopped $pid"; else echo "still $pid"; fi
 done
 exit 0

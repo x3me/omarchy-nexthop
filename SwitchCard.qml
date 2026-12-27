@@ -7,7 +7,11 @@ import qs.Ui
 import "agent.js" as Agent
 
 // Told once. For someone who ran Nexthop before 0.3.0: what changed when it
-// moved onto HopSense's engine, and where the old history is. For everyone:
+// moved onto its new engine, and where the old history is, untouched, with
+// the one command that removes it, by its exact path. Shown only where
+// Nexthop 0.2's own files are (Panel's oldData), so never on a fresh
+// install, and never naming the new engine's folder, which is
+// ~/.local/state/nexthop-engine, a sibling. For everyone:
 // which measurements the plugin turned on in its name, as HopSense's agent
 // asks to be said (`modules --json`, `defaults.line`). Dismissed for good,
 // remembered on the bar entry and in the agent.
@@ -64,7 +68,7 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: card.switchNote
-    text: "NEXTHOP NOW RUNS ON HOPSENSE'S ENGINE"
+    text: "NEXTHOP HAS A NEW ENGINE"
     color: card.panel.dim
     font.family: card.panel.fontFamily
     font.pixelSize: Style.font.caption
@@ -99,13 +103,14 @@ Column {
   }
   Line {
     visible: card.switchNote
-    text: "HopSense's history starts fresh. Your old history stays on disk and "
-      + "is not carried over. To remove it:"
+    text: (card.panel.source === "hopsense" ? "HopSense keeps its own history. "
+           : "The new engine's history starts fresh. ")
+      + "Nexthop 0.2's stays on disk, untouched and not carried over. To remove it:"
   }
   Text {
     visible: card.switchNote
     textFormat: Text.PlainText
-    text: "rm -r " + card.panel.tildePath(card.panel.stateDir)
+    text: "rm -r " + Agent.shellWord(card.panel.stateDir)
     color: card.panel.dim
     font.family: card.panel.fontFamily
     font.pixelSize: Style.font.bodySmall

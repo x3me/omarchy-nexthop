@@ -158,7 +158,41 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = run(unitShow({ load: "not-found" }));
     equal(r.out.some((l) => l.startsWith("unit")), false, "no unit, nothing said");
 
-    console.log("retire ok — by owner, exact argv, folder and start time; unit by folder and argv"
+    // 5. Stopped means exited. One that takes 1.5 s to close on SIGTERM is
+    //    waited for; one that ignores it is killed after ten seconds, still
+    //    the same process. Either way it is gone when the script returns
+    //    (a zombie until this test reaps it: spawnSync holds the loop).
+    const stateOf = (pid) => {
+      try { return fs.readFileSync(`/proc/${pid}/stat`, "utf8").replace(/.*\) /s, "").split(" ")[0]; }
+      catch (e) { return "gone"; }
+    };
+    for (const [name, body, atLeast, sig] of [
+      ["slow", "import signal, sys, time\n"
+        + "signal.signal(signal.SIGTERM, lambda *a: (time.sleep(1.5), sys.exit(0)))\ntime.sleep(120)\n", 1400, null],
+      ["stubborn", "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(120)\n", 9500, "SIGKILL"],
+    ]) {
+      const dir = path.join(base, name, "io.github.x3me.nexthop");
+      fs.mkdirSync(path.join(dir, "nexthopd"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "nexthopd", "__main__.py"), body);
+      const real = fs.realpathSync(dir);
+      const c = start(py, ["-m", "nexthopd"], real);
+      await sleep(500);
+      const t0 = Date.now();
+      const rr = spawnSync("sh", [SCRIPT, real], { encoding: "utf8",
+        env: Object.assign({}, process.env, { PATH: fakeBin + ":" + process.env.PATH,
+                                              SYSTEMCTL_LOG: log, UNIT_SHOW: "" }) });
+      const took = Date.now() - t0;
+      const st = stateOf(c.pid);
+      equal(rr.stdout.includes("stopped " + c.pid), true, name + ": said stopped");
+      equal(took >= atLeast, true, name + ": waited for it (" + took + " ms)");
+      equal(st === "Z" || st === "gone", true, name + ": exited before the script returned (" + st + ")");
+      await sleep(200);
+      equal(alive(c), false, name + ": gone");
+      if (sig) equal(c.signalCode, sig, name + ": by " + sig);
+    }
+
+    console.log("retire ok — by owner, exact argv, folder and start time; unit by folder and argv;"
+      + " waits for the exit"
       + (otherUser ? "; another user's daemon left alone" : " (the other-user case runs as root only)"));
   } finally {
     for (const c of children) if (alive(c)) c.kill("SIGKILL");

@@ -8,7 +8,7 @@ import "agent.js" as Agent
 
 // Nexthop's bar entry: the one always-visible surface. Colour carries the
 // state — the number is detail, the colour is the verdict. Clicking opens
-// the panel; middle-click asks HopSense's agent for a peak speed test.
+// the panel; middle-click asks for a peak speed test.
 BarWidget {
   id: root
   moduleName: "io.github.x3me.nexthop"
@@ -18,10 +18,69 @@ BarWidget {
   readonly property string pluginDir:
     decodeURIComponent(Qt.resolvedUrl(".").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
-  // Every call to the agent goes through bin/agent, which runs this user's
-  // own `hopsense-agent` with fixed arguments or exits 127 when there is none.
+  // Every call goes through bin/agent, naming this session's source: Nexthop's
+  // engine or HopSense, fixed arguments, 127 when that one is not there.
   readonly property string agentBin: pluginDir + "/bin/agent"
-  function agentCommand(args) { return ["sh", root.agentBin].concat(args) }
+  function agentCommand(args) { return ["sh", root.agentBin, root.source].concat(args) }
+
+  // ---- the session -----------------------------------------------------------
+  //
+  // The plugin's Service chose this session's source and runs the engine
+  // (Session.qml); the built-in bar hands this widget the plugin's shell,
+  // through which it is reached. A bar that hands none (a replacement bar,
+  // a harness) gets a session of this widget's own, which chooses the same
+  // way and runs nothing.
+  // Looked for a few times in the first seconds (the Service may be made
+  // after this widget), and again whenever it goes (a plugin reload).
+  property var service: null
+  property bool serviceLooked: false
+  property int serviceTries: 0
+  function lookForService() {
+    // The shell's PluginBarApi carries `shell`; a bar of another kind may not.
+    var shell = root.bar ? root.bar["shell"] : null
+    var s = shell && typeof shell.serviceFor === "function"
+      ? shell.serviceFor("io.github.x3me.nexthop") : null
+    if (s) { root.service = s; root.serviceLooked = true }
+  }
+  onServiceChanged: if (!service) { serviceTries = 0; serviceLooked = false }
+  Timer {
+    interval: 500
+    repeat: true
+    running: !root.serviceLooked
+    onTriggered: {
+      root.lookForService()
+      root.serviceTries += 1
+      if (root.serviceTries >= 10) root.serviceLooked = true
+    }
+  }
+  Loader {
+    id: ownSession
+    active: root.serviceLooked && root.service === null
+    sourceComponent: Component { Session { supervise: false } }
+  }
+  readonly property var session: root.service || ownSession.item
+  readonly property string source: session ? String(session.source || "") : ""
+  readonly property int sourceGen: session ? session.sourceGen : 0
+  readonly property string engineState: session ? String(session.engineState || "") : ""
+  readonly property var retireFacts: session ? session.retireFacts : null
+  // A new source, or a new session: nothing of the old one's is shown or
+  // believed again.
+  onSourceGenChanged: root.sourceReset()
+  onSessionChanged: root.sourceReset()
+  // One more at every reset: the stream and the panel's reads and writes
+  // carry the number they were started under, and an answer under another
+  // is thrown away.
+  property int readGen: 0
+  function sourceReset() {
+    root.readGen += 1
+    root.streamGen = -1
+    root.live = null
+    root.recent = null
+    root.appsData = null
+    root.agentStatus = ""
+    root.failures = 0
+    root.restartStream()
+  }
 
   // ---- the agent's reading ---------------------------------------------------
   //
@@ -64,6 +123,8 @@ BarWidget {
 
   property bool restarting: false
   property int failures: 0
+  // The source the running stream reads; lines from another are dropped.
+  property int streamGen: -1
 
   Process {
     id: stateStream
@@ -75,10 +136,15 @@ BarWidget {
     onExited: function (code, status) { root.streamExited(code) }
   }
 
+  function startStream() {
+    if (root.source === "") return
+    root.streamGen = root.readGen
+    stateStream.running = true
+  }
   function restartStream() {
     if (!stateStream.running) {
       retryStream.stop()
-      stateStream.running = true
+      root.startStream()
       return
     }
     // SIGTERM: the stream takes its reader marks away and exits; onExited
@@ -96,9 +162,10 @@ BarWidget {
   function streamExited(code) {
     if (root.restarting) {
       root.restarting = false
-      stateStream.running = true
+      root.startStream()
       return
     }
+    if (root.streamGen !== root.readGen) return
     // No agent, one too old for `stream`, or one that no longer serves
     // this plugin's contract: the exit says which. Anything else (an agent
     // updated under the stream, a crash) is a reader to bring back.
@@ -117,10 +184,11 @@ BarWidget {
   Timer {
     id: retryStream
     repeat: false
-    onTriggered: stateStream.running = true
+    onTriggered: root.startStream()
   }
 
   function applyStream(line) {
+    if (root.streamGen !== root.readGen) return
     var r = Agent.parseLine(line)
     if (!r) return
     if (r.key === "live") {
@@ -134,21 +202,9 @@ BarWidget {
     }
   }
 
-  // ---- the old engine ----------------------------------------------------------
-  //
-  // Until 0.2.74 this plugin ran its own Python daemon, nexthopd. Stopped
-  // here, by identity (bin/nexthop-retire), and its systemd unit turned off;
-  // the shell's service runs the same script, so a plugin with no bar entry
-  // still retires it. What it found is for the panel's switch-over note.
-  property var retireFacts: null
-  Process {
-    id: retireProc
-    command: ["sh", root.pluginDir + "/bin/nexthop-retire", root.pluginDir]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.retireFacts = Agent.retireFacts(text)
-    }
-  }
+  // Nexthop 0.2's nexthopd is retired by the session (bin/nexthop-retire),
+  // which waits for it to exit before the engine starts; what it found is
+  // for the panel's switch-over note (`retireFacts`, above).
 
   // ---- the plugin's own update notice --------------------------------------------
   //
@@ -183,21 +239,22 @@ BarWidget {
   }
   onUpdateCheckOnChanged: if (!updateCheckOn) pluginUpdate = ""
 
-  // ---- installing HopSense, on a press -----------------------------------------
+  // ---- installing Nexthop's engine, on a press -----------------------------------------
   //
-  // The card's Install HopSense button, and nothing else, runs
-  // bin/install-hopsense: one pinned release from hopsense.net, checked
-  // against its SHA-256 before anything in it is opened. Kept here rather
-  // than in the panel, so closing the panel does not cut an install off.
-  // The script prints its stage a line at a time and says its result in its
-  // exit code (agent.js `installOutcome`); an agent found is looked for at
-  // once, not after the stream's next retry.
+  // The card's Install and Update engine buttons, and nothing else, run
+  // bin/install-engine: the one engine this plugin pins, from hopsense.net,
+  // checked against its SHA-256 before it is used, made current by one
+  // rename with the version before kept. Kept here rather than in the
+  // panel, so closing the panel does not cut an install off. The script
+  // prints its stage a line at a time and says its result in its exit code
+  // (agent.js `installOutcome`); once the pinned engine is current, the
+  // session starts it, or starts it again on the new version.
   property string installStage: ""     // downloading | checking | installing
   property string installOutcome: ""   // the last run's, "" before one
   readonly property bool installing: installProc.running
   Process {
     id: installProc
-    command: ["sh", root.pluginDir + "/bin/install-hopsense"]
+    command: ["sh", root.pluginDir + "/bin/install-engine"]
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function (line) {
@@ -208,20 +265,38 @@ BarWidget {
     onExited: function (code, status) {
       root.installStage = ""
       root.installOutcome = Agent.installOutcome(code)
-      if (Agent.installFound(root.installOutcome)) root.checkAgain()
+      statusProc.running = true
+      if (Agent.installFound(root.installOutcome) && root.session) {
+        if (root.source === "engine") root.session.restartEngine()
+        root.checkAgain()
+      }
     }
   }
-  function installHopSense() {
+  function installEngine() {
     if (installProc.running) return
     root.installStage = ""
     root.installOutcome = ""
     installProc.running = true
   }
 
+  // What is pinned and what is installed (`install-engine status`, which
+  // reads two names and changes nothing): at start and after each install.
+  property var engineVersions: ({ pinned: "", installed: "" })
+  readonly property bool engineBehind: Agent.engineBehind(engineVersions)
+  Process {
+    id: statusProc
+    command: ["sh", root.pluginDir + "/bin/install-engine", "status"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.engineVersions = Agent.engineStatus(text)
+    }
+  }
+
   Component.onCompleted: {
     hasLabelSlot = ("labelText" in button)
-    stateStream.running = true
-    retireProc.running = true
+    root.lookForService()
+    root.startStream()
+    statusProc.running = true
   }
 
   // ---- freshness -----------------------------------------------------------
@@ -436,12 +511,9 @@ BarWidget {
     foreground: root.stateColor
     useActiveColor: false
     tooltipText: {
-      var st = root.agentStatus
-      if (st === "missing") return "Nexthop: HopSense is not installed"
-      if (st === "update-agent") return "Nexthop: HopSense needs an update"
-      if (st === "update-plugin") return "Nexthop: this plugin needs an update"
-      if (st === "not-running") return "Nexthop: HopSense is not running"
-      if (!root.live || st === "") return "Nexthop: waiting for HopSense"
+      var waiting = Agent.waitingWords(root.agentStatus, root.source, root.engineState)
+      if (waiting && !root.agentReady) return waiting.tip
+      if (!root.live) return "Nexthop: waiting"
       if (root.stale) return "Nexthop: no data for " + root.staleForS + " s"
       var l = root.live
       var name = (l.link && l.link.ssid) || (l.route && l.route.iface) || ""

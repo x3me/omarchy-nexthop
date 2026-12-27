@@ -12,12 +12,13 @@ import "agent.js" as Agent
 
 // The Nexthop panel: header verdict, seven tabs, one alive at a time.
 //
-// Every figure comes from HopSense's agent, through its local read
-// interface (local-v1): the bar entry that creates this panel owns the one
-// `hopsense-agent stream` reader, and short commands of the agent (`query`,
-// `events`, `tests`, `modules`, `settings`, `peak`, `report`) run when a
-// tab asks for history or the person acts. The panel never probes anything
-// and never opens a file of the agent's itself.
+// Every figure comes from this session's one source, Nexthop's own engine
+// or HopSense's agent (the same program under two names), through its local
+// read interface (local-v1): the bar entry that creates this panel owns the
+// one `stream` reader, and short commands (`query`, `events`, `tests`,
+// `modules`, `settings`, `peak`, `report`) run when a tab asks for history
+// or the person acts, each naming the source. The panel never probes
+// anything and never opens a file of theirs itself.
 Panel {
   id: root
   moduleName: "io.github.x3me.nexthop"
@@ -61,7 +62,7 @@ Panel {
   readonly property bool pluginUpdateAvailable:
     !!(hostWidget && hostWidget.pluginUpdate === "behind")
   readonly property bool agentUpdateAvailable:
-    !!(agentReady && live.update && live.update.available === true)
+    !!(agentReady && source === "hopsense" && live.update && live.update.available === true)
   readonly property bool updateAvailable: pluginUpdateAvailable || agentUpdateAvailable
 
   function updateTip() {
@@ -102,7 +103,23 @@ Panel {
   readonly property string pluginDir:
     decodeURIComponent(Qt.resolvedUrl(".").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
-  function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent"].concat(args) }
+  // Every call names this session's source (bin/agent's first argument),
+  // and carries the bar entry's reset number: an answer that comes back
+  // under another source, or another session, is thrown away.
+  readonly property string source: hostWidget ? String(hostWidget.source || "") : ""
+  readonly property int readGen: hostWidget ? hostWidget.readGen : 0
+  function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent", root.source].concat(args) }
+  onReadGenChanged: {
+    root.writeQueue = []
+    root.history = null
+    root.historyWindow = ""
+    root.testsData = null
+    root.eventsData = null
+    root.dayIndex = null
+    root.weekIndex = null
+    root.modulesData = null
+    root.defaultsRanFor = ""
+  }
 
   // ---- the agent's reading, through the bar entry ------------------------------
   readonly property var live: hostWidget ? hostWidget.live : null
@@ -201,15 +218,18 @@ Panel {
   component AgentRead: Process {
     id: rd
     property var pendingArgs: null
+    property int askedGen: -1
     signal answered(string text)
     function ask(args) {
+      if (root.source === "") return
       if (rd.running) { rd.pendingArgs = args; return }
+      rd.askedGen = root.readGen
       rd.command = root.agentCommand(args)
       rd.running = true
     }
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: rd.answered(text)
+      onStreamFinished: if (rd.askedGen === root.readGen) rd.answered(text)
     }
     onExited: {
       if (rd.pendingArgs === null) return
@@ -297,28 +317,37 @@ Panel {
   // ---- telling the agent ---------------------------------------------------------
   // Writes (a module switched, a setting, a peak test pressed) go one at a
   // time, in the order they were made.
+  // A write made for one source is never run against another: the queue is
+  // emptied when the source changes, and a write in flight then has its
+  // follow-up dropped.
   property var writeQueue: []
   property var writeThen: null
+  property int writeGen: -1
   property bool writing: false
   Process {
     id: writeProc
     onExited: function (code, status) {
       var then = root.writeThen
+      var same = root.writeGen === root.readGen
       root.writeThen = null
       root.writing = false
-      if (typeof then === "function") then(code)
+      if (same && typeof then === "function") then(code)
       Qt.callLater(root.nextWrite)
     }
   }
   function agentWrite(args, then) {
-    root.writeQueue = root.writeQueue.concat([{ args: args, then: then || null }])
+    if (root.source === "") return
+    root.writeQueue = root.writeQueue.concat([{ args: args, then: then || null, gen: root.readGen }])
     root.nextWrite()
   }
   function nextWrite() {
-    if (root.writing || writeProc.running || root.writeQueue.length === 0) return
-    var w = root.writeQueue[0]
-    root.writeQueue = root.writeQueue.slice(1)
+    if (root.writing || writeProc.running) return
+    var q = root.writeQueue.filter(function (w) { return w.gen === root.readGen })
+    if (q.length === 0) { root.writeQueue = []; return }
+    var w = q[0]
+    root.writeQueue = q.slice(1)
     root.writeThen = w.then
+    root.writeGen = w.gen
     root.writing = true
     writeProc.command = root.agentCommand(w.args)
     writeProc.running = true
@@ -365,7 +394,9 @@ Panel {
   property string oldData: ""   // yes | no, once asked
   Process {
     id: oldDataProc
-    command: ["sh", "-c", 'if [ -d "$1" ]; then echo yes; else echo no; fi', "sh", root.stateDir]
+    // Nexthop 0.2's own files, not merely a folder of that name.
+    command: ["sh", "-c", 'if [ -f "$1/history.db" ] || [ -f "$1/nexthopd.lock" ]; then echo yes; else echo no; fi',
+              "sh", root.stateDir]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.oldData = String(text || "").trim() === "yes" ? "yes" : "no"
@@ -388,7 +419,7 @@ Panel {
   // defaults nexthop` on a Linux desktop where nobody chose): said once,
   // remembered on the bar entry (`trayTold`). Show it is the person's on.
   property bool trayDismissed: false
-  readonly property bool trayLineDue: agentReady && Agent.trayHiddenByNexthop(live)
+  readonly property bool trayLineDue: agentReady && source === "hopsense" && Agent.trayHiddenByNexthop(live)
     && !trayDismissed && settingOf("trayTold", false) !== true
   function dismissTray() {
     root.trayDismissed = true
@@ -470,8 +501,9 @@ Panel {
   // A plain-text summary of the last 24 hours on the clipboard, for an ISP
   // ticket: the agent writes it, wl-copy carries it.
   function copyReport() {
-    reportProc.command = ["sh", "-c", 'sh "$1" report --text --hours 24 | wl-copy',
-                          "sh", root.pluginDir + "/bin/agent"]
+    if (root.source === "") return
+    reportProc.command = ["sh", "-c", 'sh "$1" "$2" report --text --hours 24 | wl-copy',
+                          "sh", root.pluginDir + "/bin/agent", root.source]
     reportProc.running = true
   }
   Process { id: reportProc }
@@ -635,12 +667,10 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   text: {
-                    var st = root.agentStatus
-                    if (st === "missing") return "HOPSENSE NOT INSTALLED"
-                    if (st === "update-agent") return "UPDATE HOPSENSE"
-                    if (st === "update-plugin") return "UPDATE THE PLUGIN"
-                    if (st === "not-running") return "HOPSENSE NOT RUNNING"
-                    if (!root.agentReady) return "WAITING FOR HOPSENSE"
+                    var waiting = Agent.waitingWords(root.agentStatus, root.source,
+                      root.hostWidget ? root.hostWidget.engineState : "")
+                    if (waiting && !root.agentReady) return waiting.head
+                    if (!root.agentReady) return "WAITING"
                     if (root.stale) return "NO DATA FOR " + root.staleForS + " S"
                     var s = root.netState
                     var l = root.live
@@ -679,13 +709,17 @@ Panel {
                 // The internet probes go through a VPN. In the mode colour
                 // rather than the verdict's, and only while the verdict is
                 // an ordinary band — a down state already says VPN itself.
+                // Beside it, whose reading this is when it is not Nexthop's
+                // own engine.
                 Text {
-                  readonly property var l: root.live
-                  visible: !!(root.agentReady && l.vpn && !root.stale
+                  readonly property bool vpn: !!(root.agentReady && root.live && root.live.vpn && !root.stale
                               && root.netState !== "tunnel-down"
                               && root.netState !== "local-down")
+                  readonly property bool hopsense: root.agentReady && root.source === "hopsense"
+                  visible: vpn || hopsense
                   textFormat: Text.PlainText
-                  text: "· VIA VPN"
+                  text: (vpn ? "· VIA VPN" : "") + (vpn && hopsense ? " " : "")
+                    + (hopsense ? "· FROM HOPSENSE" : "")
                   color: root.modeTone
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -753,9 +787,10 @@ Panel {
 
         // ---- no agent, or one that does not fit -------------------------
         AgentCard {
+          id: agentCard
           width: parent.width
           panel: root
-          visible: !root.agentReady && root.agentStatus !== ""
+          visible: agentCard.shown
           height: visible ? implicitHeight : 0
         }
 

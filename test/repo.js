@@ -10,8 +10,8 @@
 //   further: nothing piped into a shell anywhere, no privilege escalation,
 //   no temporary-folder path and no Rust installer at all, not even as text
 //   (the marketplace's own scanner reads comments too). The one download is
-//   bin/install-hopsense's, a release pinned by its SHA-256 and checked
-//   before it is opened (test/install.js); the download tool's name appears
+//   bin/install-engine's, an engine pinned by its SHA-256 and checked
+//   before it is used (test/install_engine.js); the download tool's name appears
 //   nowhere else but the words that describe it, and no script or QML file
 //   other than that one names it.
 // - No compiled artefact and no Python: the plugin is QML, plain JS and
@@ -87,8 +87,8 @@ const MARKETPLACE_PIPE = new RegExp("\\b(?:" + W("cu", "rl") + "|" + W("wg", "et
   + W("su", "do") + "\\s+)?(?:ba|z|da)?" + W("s", "h") + "\\b", "i");
 // The one file that downloads, and the files whose words describe or test
 // it; the download tool's name anywhere else is a finding.
-const DOWNLOADER = "bin/install-hopsense";
-const TOOL_NAMED = new Set([DOWNLOADER, "README.md", "agent.js", "test/install.js"]);
+const DOWNLOADER = "bin/install-engine";
+const TOOL_NAMED = new Set([DOWNLOADER, "README.md", "agent.js", "test/install_engine.js"]);
 const TOOL = new RegExp("\\b" + W("cu", "rl") + "\\b");
 const BASELINE = [
   [MARKETPLACE_PIPE, "the marketplace's download-to-shell pattern"],

@@ -15,7 +15,8 @@ const names = [
   "apNames", "recentPoints", "historyPoints", "appsOf", "socketsOf",
   "NEXTHOP_MODULES", "defaultsDue", "moduleOf", "retireFacts", "waitWords",
   "settingSwitch", "trayHiddenByNexthop", "BANDS", "rowBand", "hasIndex", "thinHour",
-  "bandCells",
+  "bandCells", "SOURCES", "chooseSource", "sourceName", "engineExit", "engineBackoff",
+  "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -225,13 +226,39 @@ equal(A.defaultsDue(serverOff, "0.1.96", "0.1.96"), false, "a module that is not
 equal(A.moduleOf(modules, "peak").cost.indexOf("400 MB") >= 0, true, "a module by name");
 equal(A.moduleOf(modules, "nope"), null, "an unknown one");
 
+// ---- the session's source and the engine's exits ---------------------------------------
+equal(A.chooseSource(null), "engine", "no HopSense: the engine");
+equal(A.chooseSource({ running: false }), "engine", "HopSense installed, not running: the engine");
+equal(A.chooseSource({ running: true, agent_version: "0.1.90" }), "hopsense",
+      "HopSense running, even too old for this plugin: it measures, so it is read");
+equal(A.chooseSource({ running: "yes" }), "engine", "only a true running counts");
+equal([A.engineExit(127), A.engineExit(3), A.engineExit(4), A.engineExit(0), A.engineExit(1), A.engineExit(101)],
+      ["missing", "waiting", "yielded", "failed", "failed", "failed"], "engine exits");
+equal([A.ENGINE_EXIT_LOCKED, A.ENGINE_EXIT_YIELD], [3, 4], "the engine's own codes (its yielding.rs)");
+equal([1, 2, 3, 6, 9].map((n) => A.engineBackoff("waiting", n)), [1000, 2000, 4000, 30000, 30000],
+      "a held lock: tried again soon, at most every 30 s");
+equal([1, 2, 6, 9].map((n) => A.engineBackoff("failed", n)), [2000, 4000, 60000, 60000],
+      "a crash: again with backoff, at most every minute, never given up");
+equal(A.waitingWords("missing", "engine", "missing").head, "ENGINE NOT INSTALLED", "engine missing");
+equal(A.waitingWords("not-running", "engine", "yielded").head, "HOPSENSE IS MEASURING", "the engine gave way");
+equal(A.waitingWords("not-running", "engine", "waiting").head, "ENGINE STARTING", "the lock still the old one's");
+equal(A.waitingWords("not-running", "hopsense", "").head, "HOPSENSE NOT RUNNING", "HopSense quit");
+equal(A.waitingWords("missing", "hopsense", "").head, "HOPSENSE NOT INSTALLED", "HopSense gone");
+equal(A.waitingWords("ok", "engine", "running"), null, "a reading: nothing to say");
+equal(A.waitingWords("", "", "").head, "STARTING", "before the choice");
+equal(A.sourceName("engine") + " / " + A.sourceName("hopsense"), "Nexthop's engine / HopSense", "names");
+equal(A.shellWord("/home/ana/.local/state/nexthop"), "/home/ana/.local/state/nexthop", "a plain path as it is");
+equal(A.shellWord("/home/an a/.local/state/nexthop"), "'/home/an a/.local/state/nexthop'", "a space: quoted");
+equal(A.shellWord("/h/o'b/x"), "'/h/o'\\''b/x'", "a quote inside: closed and reopened");
+
 // ---- the old engine ---------------------------------------------------------------------
-equal(A.retireFacts(""), { stopped: 0, elsewhere: 0, unitOff: false, unitKept: false },
+equal(A.retireFacts(""), { stopped: 0, still: 0, elsewhere: 0, unitOff: false, unitKept: false },
       "nothing found");
 equal(A.retireFacts("unit-stopped\nstopped 4242\n"),
-      { stopped: 1, elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
+      { stopped: 1, still: 0, elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
 equal(A.retireFacts("unit-off\nelsewhere 7\nunit-kept\n"),
-      { stopped: 0, elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
+      { stopped: 0, still: 0, elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
+equal(A.retireFacts("still 4242\n").still, 1, "one that would not stop");
 equal(A.retireFacts(null).stopped, 0, "no output");
 
 equal(A.waitWords("outage"), "the outage to end", "a wait in words");

@@ -5,29 +5,34 @@ import qs.Commons
 import qs.Commons as Commons
 import "agent.js" as Agent
 
-// What the panel shows instead of its tabs while there is no reading: no
-// HopSense on this computer, one too old for this plugin, one whose format
-// this plugin does not read, or one installed and not running.
+// What the panel shows instead of its tabs while there is no reading, and
+// above them while the engine is behind its pin.
 //
-// With no HopSense at all, one press installs it: bin/install-hopsense
-// fetches the one release this plugin pins, from hopsense.net, checks it
-// against its SHA-256 before anything in it is opened, and installs it for
-// this user with no root, no account and no connection to any service. It
-// runs on that press only. The page that gives the install by hand stays
-// linked beside it, with the agent's source, so a person can read what
-// they are about to run.
+// Nexthop's engine (the session's usual source):
+// - not installed: one press installs it, bin/install-engine, the engine
+//   this plugin pins, from hopsense.net, checked against its SHA-256 before
+//   it is used, for this user, with no root, no account and no service;
+// - behind the pin: Update engine, the same press, the version before kept;
+// - starting, or started again after an exit: said, nothing to press;
+// - stepped aside because HopSense runs: Use HopSense, a press.
+// HopSense (when it ran as the session began): not running, not there any
+// more, too old, too new; never left for the engine without a press (Use
+// Nexthop's engine).
 Column {
   id: card
 
   required property var panel
   readonly property string status: panel.agentStatus
   readonly property var host: panel.hostWidget
+  readonly property string source: host ? String(host.source || "") : ""
+  readonly property string engineState: host ? String(host.engineState || "") : ""
+  readonly property bool engineBehind: !!(host && host.engineBehind)
+  readonly property var versions: host ? host.engineVersions : null
 
-  // The agent's source, public since 2026-12-25.
+  // The engine's source, public: the agent HopSense publishes, built under
+  // Nexthop's name.
   readonly property string sourceUrl: "https://github.com/x3me/hopsense"
-  // PLACEHOLDER: the page that gives the install for Omarchy. It does not
-  // exist yet (2026-12-26); it has to before this release goes out.
-  readonly property string installUrl: "https://hopsense.net/omarchy"
+  readonly property string readmeUrl: "https://github.com/x3me/omarchy-nexthop#its-engine"
 
   readonly property string haveVersion: panel.live && panel.live.agent_version
     ? String(panel.live.agent_version) : ""
@@ -37,9 +42,19 @@ Column {
   readonly property string installStage: host ? String(host.installStage || "") : ""
   readonly property string installOutcome: host ? String(host.installOutcome || "") : ""
   readonly property bool installFailed: installOutcome !== "" && !Agent.installFound(installOutcome)
-  // Just installed, and the agent not reading yet: it is starting, not
-  // stopped (the stream finds it within seconds).
-  readonly property bool justInstalled: installOutcome === "done" && status === "not-running"
+
+  readonly property bool yielded: source === "engine" && engineState === "yielded"
+  readonly property bool needsInstall: source === "engine" && status === "missing" && !yielded
+  readonly property bool needsUpdate: source === "engine" && !yielded
+    && (engineBehind || status === "update-agent")
+  readonly property bool showInstall: needsInstall || needsUpdate
+  readonly property bool hopsenseLost: source === "hopsense"
+    && (status === "missing" || status === "not-running")
+
+  // Shown while there is nothing to read, and as one line over the tabs
+  // while the engine is behind.
+  readonly property bool shown: (!panel.agentReady && status !== "" && source !== "")
+    || needsUpdate || yielded
 
   spacing: Style.space(10)
 
@@ -89,11 +104,9 @@ Column {
     }
   }
 
-  // One heading for every state: the header's own line already says which
-  // ("UPDATE HOPSENSE" twice, one under the other, was the first render).
   Words {
     small: true
-    text: "NEXTHOP NOW RUNS ON HOPSENSE"
+    text: card.source === "hopsense" ? "HOPSENSE" : "NEXTHOP'S ENGINE"
     color: card.panel.dim
     font.letterSpacing: 1
   }
@@ -102,37 +115,60 @@ Column {
     width: parent.width
     wrapMode: Text.WordWrap
     text: {
-      if (card.justInstalled)
-        return Agent.installWords("done")
+      if (card.yielded)
+        return "HopSense is running on this computer, so Nexthop's engine stepped "
+          + "aside: one of them measures at a time. HopSense keeps its own history "
+          + "and settings."
+      if (card.source === "engine") {
+        if (card.installOutcome === "done" && card.status === "not-running")
+          return Agent.installWords("done")
+        if (card.needsInstall)
+          return "Nexthop's engine does the measuring, on this computer: the same two "
+            + "legs, speed checks and history. It is not installed yet."
+        if (card.needsUpdate && card.versions && card.versions.pinned)
+          return "Nexthop's engine " + card.versions.pinned + " is out"
+            + (card.versions.installed ? "; this computer has " + card.versions.installed + "." : ".")
+        if (card.status === "update-plugin")
+          return "This engine speaks a newer format than this Nexthop reads. Update the "
+            + "plugin:\nomarchy plugin update io.github.x3me.nexthop"
+        if (card.engineState === "waiting")
+          return "The engine of the shell before is still closing; this one starts as "
+            + "soon as it has."
+        if (card.engineState === "restarting")
+          return "The engine stopped, and starts again on its own."
+        if (card.engineState === "stopped")
+          return "The engine is stopped."
+        return "The engine is starting."
+      }
       if (card.status === "update-agent")
         return "This Nexthop reads HopSense " + Agent.MIN_AGENT + " or later"
           + (card.haveVersion ? "; this computer has " + card.haveVersion + "." : ".")
-          + " Update it from the page below, then check again."
+          + " HopSense updates itself; check again once it has."
       if (card.status === "update-plugin")
         return "HopSense on this computer speaks a newer format than this "
           + "Nexthop reads. Update the plugin:\n"
           + "omarchy plugin update io.github.x3me.nexthop"
       if (card.status === "not-running")
-        return "It is installed, but nothing is measuring. Open HopSense from "
-          + "the app menu to start it, then check again."
-      return "HopSense is the open-source agent that does the measuring: the "
-        + "same two legs, speed checks and history, kept on this computer. "
-        + "It is not installed yet."
+        return "HopSense is installed, but nothing is measuring. Start it from the "
+          + "app menu, or use Nexthop's own engine."
+      return "HopSense is no longer installed on this computer."
     }
   }
 
-  // ---- one press: Install HopSense ------------------------------------------------
+  // ---- one press: install or update the engine -------------------------------------
   Item {
     width: parent.width
-    visible: card.status === "missing"
+    visible: card.showInstall
     height: visible ? Math.max(installButton.height, installAside.implicitHeight) : 0
 
     CardButton {
       id: installButton
-      objectName: "install-hopsense"
-      label: "󰇚 Install HopSense"   // nf-md-download
+      objectName: "install-engine"
+      label: card.needsInstall
+        ? "󰇚 Install Nexthop's engine"   // nf-md-download
+        : "󰇚 Update engine"   // nf-md-download
       active: !card.installing
-      onActivated: if (card.host) card.host.installHopSense()
+      onActivated: if (card.host) card.host.installEngine()
     }
     // Beside the action: what it costs, how far it has got, or why it
     // stopped.
@@ -147,22 +183,34 @@ Column {
       text: card.installing
         ? (Agent.installStageWords(card.installStage) || "Starting…")
         : (card.installOutcome !== "" ? Agent.installWords(card.installOutcome)
-           : "About 9 MB from hopsense.net · no account, no root")
+           : "About 10 MB from hopsense.net · no account, no root")
       color: card.installFailed ? card.panel.warnTone
         : (card.installing ? card.panel.fg : card.panel.dim)
     }
   }
 
+  // ---- one press: the other source ----------------------------------------------------
+  CardButton {
+    objectName: "use-hopsense"
+    visible: card.yielded
+    label: "Use HopSense"
+    onActivated: if (card.host && card.host.session) card.host.session.useHopSense()
+  }
+  CardButton {
+    objectName: "use-engine"
+    visible: card.hopsenseLost
+    label: "Use Nexthop's engine"
+    onActivated: if (card.host && card.host.session) card.host.session.useEngine()
+  }
+
   Column {
     spacing: Style.space(4)
-    visible: card.status === "missing" || card.status === "update-agent"
+    visible: card.needsInstall
     height: visible ? implicitHeight : 0
 
     LinkText {
-      url: card.installUrl
-      label: card.status === "missing"
-        ? "󰏌  Or by hand: hopsense.net/omarchy"   // nf-md-open_in_new
-        : "󰏌  Install: hopsense.net/omarchy"   // nf-md-open_in_new
+      url: card.readmeUrl
+      label: "󰋽  What it installs, and how to remove it"   // nf-md-information_outline
     }
     LinkText {
       url: card.sourceUrl
@@ -170,8 +218,15 @@ Column {
     }
   }
 
+  // Look again: after HopSense was started or stopped by hand, or the engine
+  // gave way to a HopSense that has since gone.
   CardButton {
+    visible: !card.needsInstall && !card.needsUpdate
     label: "󰑐 Check again"   // nf-md-refresh
-    onActivated: if (card.host) card.host.checkAgain()
+    onActivated: {
+      if (!card.host) return
+      if (card.yielded && card.host.session) card.host.session.useEngine()
+      card.host.checkAgain()
+    }
   }
 }

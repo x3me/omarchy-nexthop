@@ -343,11 +343,12 @@ function moduleOf(modulesDoc, name) {
  * both run the script at start, and either may find the work done.
  */
 function retireFacts(text) {
-    var out = { stopped: 0, elsewhere: 0, unitOff: false, unitKept: false };
+    var out = { stopped: 0, still: 0, elsewhere: 0, unitOff: false, unitKept: false };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length && i < 256; i++) {
         var w = lines[i].split(" ")[0];
         if (w === "stopped") out.stopped += 1;
+        else if (w === "still") out.still += 1;
         else if (w === "elsewhere") out.elsewhere += 1;
         else if (w === "unit-stopped" || w === "unit-off") out.unitOff = true;
         else if (w === "unit-kept") out.unitKept = true;
@@ -445,17 +446,17 @@ function hhmm(ts) {
         + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
 }
 
-// ---- installing HopSense, on a press -----------------------------------------
+// ---- installing Nexthop's engine, on a press -----------------------------------------
 //
-// bin/install-hopsense prints one word a line: the stage it is at, then its
+// bin/install-engine prints one word a line: the stage it is at, then its
 // result, which its exit code repeats. The code is what is believed (a run
 // cut off before its last word still ends in words); the stages are only
-// progress. test/install.js holds this table to the script's own.
+// progress. test/install_engine.js holds this table to the script's own.
 var INSTALL_STAGES = ["downloading", "checking", "installing"];
 var INSTALL_EXITS = {
-    0: "done", 1: "failed", 2: "usage", 3: "already-installed", 4: "no-curl",
+    0: "done", 1: "failed", 2: "usage", 3: "up-to-date", 4: "no-curl",
     5: "no-network", 6: "checksum-mismatch", 7: "arch-not-supported",
-    8: "disk-full", 9: "not-served", 10: "no-tool",
+    8: "disk-full", 9: "not-served", 10: "no-tool", 11: "unpinned", 12: "busy",
 };
 
 /** The stage a line of the script's output names, or "". */
@@ -471,9 +472,9 @@ function installOutcome(code) {
         ? INSTALL_EXITS[code] : "failed";
 }
 
-/** After these, there is an agent to look for at once. */
+/** After these, the pinned engine is current: start it, or start it again. */
 function installFound(outcome) {
-    return outcome === "done" || outcome === "already-installed";
+    return outcome === "done" || outcome === "up-to-date";
 }
 
 /** A stage, in the words beside the button. */
@@ -489,15 +490,117 @@ function installStageWords(stage) {
 /** An outcome, in one sentence for the card. */
 function installWords(outcome) {
     var words = {
-        "done": "Installed. HopSense is starting.",
-        "already-installed": "HopSense is already installed on this computer.",
+        "done": "Installed. The engine is starting.",
+        "up-to-date": "The engine is installed and up to date.",
         "no-network": "Could not reach hopsense.net. Check the connection, then try again.",
-        "not-served": "hopsense.net did not send the release. Try again later, or install it by hand.",
-        "checksum-mismatch": "The download did not match the release this Nexthop pins, so it was deleted and nothing was installed.",
-        "arch-not-supported": "HopSense is built for x86_64 and 64-bit ARM computers, and this one is neither.",
+        "not-served": "hopsense.net did not send the engine. Try again later.",
+        "checksum-mismatch": "The download did not match the engine this Nexthop pins, so it was deleted and nothing changed.",
+        "arch-not-supported": "The engine is built for x86_64 and 64-bit ARM Linux, and this computer is neither.",
         "no-curl": "This computer has no curl, which the download needs.",
-        "no-tool": "This computer lacks tar, gzip, sha256sum or mktemp, which the install needs.",
-        "disk-full": "Not enough free disk space: the install needs about 64 MB.",
+        "no-tool": "This computer lacks sha256sum or mktemp, which the install needs.",
+        "disk-full": "Not enough free disk space: the engine needs about 32 MB.",
+        "unpinned": "This Nexthop came out before its engine; update the plugin.",
+        "busy": "An install is already running.",
     };
-    return words[outcome] || "The install did not finish.";
+    return words[outcome] || "The install did not finish; nothing changed.";
+}
+
+/** `install-engine status`: what is pinned and what is installed, each a
+ *  version or "" for none. */
+function engineStatus(text) {
+    var out = { pinned: "", installed: "" };
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length && i < 8; i++) {
+        var m = /^(pinned|installed) ([0-9A-Za-z.+-]{1,32})$/.exec(lines[i].trim());
+        if (m && m[2] !== "none") out[m[1]] = m[2];
+    }
+    return out;
+}
+
+/** The installed engine is older than the one this plugin pins. */
+function engineBehind(status) {
+    return !!(status && status.pinned && status.installed
+        && !versionAtLeast(status.installed, status.pinned));
+}
+
+// ---- the session's source ------------------------------------------------------------
+//
+// One source a session (Session.qml): HopSense when its agent is installed
+// and running for this user when the session starts, else Nexthop's own
+// engine. Never changed on its own (not on a quit, stale data, an old
+// version or an uninstall), only by a press: Use HopSense, Use Nexthop's
+// engine. Every call names it (bin/agent's first argument).
+var SOURCES = ["engine", "hopsense"];
+
+/** The source a session starts with, from HopSense's first `live` line
+ *  (null when it has no agent, no stream, or said nothing in time). */
+function chooseSource(hopsenseLive) {
+    return hopsenseLive && hopsenseLive.running === true ? "hopsense" : "engine";
+}
+
+/** A source by name, for a person. */
+function sourceName(source) {
+    if (source === "hopsense") return "HopSense";
+    if (source === "engine") return "Nexthop's engine";
+    return "";
+}
+
+// What `nexthop-engine run --headless` exits with, as Session reads it.
+var ENGINE_EXIT_LOCKED = 3;   // another engine of this user holds its lock
+var ENGINE_EXIT_YIELD = 4;    // HopSense's agent runs: the engine gave way
+
+/** Why the engine's process ended, for its supervisor:
+ *   "missing"  no engine installed (bin/agent's 127): wait for a press
+ *   "waiting"  the lock is another engine's (a shell reload's overlap, or
+ *              one an earlier shell left behind): try again soon
+ *   "yielded"  HopSense is running: not again, offer the switch
+ *   "failed"   anything else: again, with backoff, never for good */
+function engineExit(code) {
+    if (code === EXIT_NO_AGENT) return "missing";
+    if (code === ENGINE_EXIT_LOCKED) return "waiting";
+    if (code === ENGINE_EXIT_YIELD) return "yielded";
+    return "failed";
+}
+
+/** How long to wait before starting the engine again, in ms, after the
+ *  n-th exit in a row of that kind: a lock held a second is tried again
+ *  in one, at most every 30 s; a crash in two, at most every minute. */
+function engineBackoff(why, n) {
+    var k = Math.max(0, Math.min(5, (n || 1) - 1));
+    if (why === "waiting") return Math.min(30000, 1000 * Math.pow(2, k));
+    return Math.min(60000, 2000 * Math.pow(2, k));
+}
+
+/** The header's state word and the bar's tooltip while there is no
+ *  reading to show: {head, tip}, or null when there is one. */
+function waitingWords(status, source, engineState) {
+    if (source === "") return { head: "STARTING", tip: "Nexthop: starting" };
+    if (source === "engine") {
+        if (engineState === "yielded")
+            return { head: "HOPSENSE IS MEASURING", tip: "Nexthop: HopSense is measuring; Nexthop's engine stepped aside" };
+        if (status === "missing") return { head: "ENGINE NOT INSTALLED", tip: "Nexthop: its engine is not installed" };
+        if (status === "update-agent") return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine needs an update" };
+        if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update" };
+        if (status === "not-running") {
+            if (engineState === "waiting" || engineState === "restarting" || engineState === "running")
+                return { head: "ENGINE STARTING", tip: "Nexthop: its engine is starting" };
+            return { head: "ENGINE NOT RUNNING", tip: "Nexthop: its engine is not running" };
+        }
+        if (status === "") return { head: "WAITING FOR THE ENGINE", tip: "Nexthop: waiting for its engine" };
+        return null;
+    }
+    if (status === "missing") return { head: "HOPSENSE NOT INSTALLED", tip: "Nexthop: HopSense is not installed" };
+    if (status === "update-agent") return { head: "UPDATE HOPSENSE", tip: "Nexthop: HopSense needs an update" };
+    if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update" };
+    if (status === "not-running") return { head: "HOPSENSE NOT RUNNING", tip: "Nexthop: HopSense is not running" };
+    if (status === "") return { head: "WAITING FOR HOPSENSE", tip: "Nexthop: waiting for HopSense" };
+    return null;
+}
+
+/** A path as one word a shell reads back unchanged: as it is when it holds
+ *  nothing a shell treats specially, else in single quotes. */
+function shellWord(p) {
+    var s = String(p || "");
+    if (/^[A-Za-z0-9_\/.,:+@%=-]+$/.test(s)) return s;
+    return "'" + s.replace(/'/g, "'\\''") + "'";
 }

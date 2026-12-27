@@ -1,0 +1,491 @@
+// bin/install-engine: one pinned engine, checked before it is used, made
+// current by one rename, the version before kept; run only on a press.
+//
+// The script runs for real, in sh, with the real sha256sum, mktemp, ln and
+// mv, on a PATH that holds nothing else: curl, uname, df and id are
+// stand-ins first on it, so nothing here reaches the network, and nothing
+// installed on the machine running the test is found. Each run gets a
+// fresh home. The engines served are made here (a script that says its
+// version, as the engine's --version does); a copy of the script pinned to
+// their digests stands in for the real pin on the paths that need a match,
+// and the real script must refuse every one.
+//
+// Also held here: the pin is written as constants no environment can move,
+// and is a real one before this ships (set NEXTHOP_ALLOW_UNPINNED=1 to run
+// the rest while it is still the placeholder); the order (checked, then
+// started to say its version, then put in place); one download, by digest,
+// HTTPS only; bin/agent runs what this made current, and one source a
+// call; the exit table the panel reads (agent.js) equals the script's;
+// only a press runs it.
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync, spawn } = require("child_process");
+
+const REPO = path.join(__dirname, "..");
+const SCRIPT = path.join(REPO, "bin", "install-engine");
+const AGENT = path.join(REPO, "bin", "agent");
+const SOURCE = fs.readFileSync(SCRIPT, "utf8");
+const ASSETS = "https://hopsense.net/updates/assets/";
+
+let failures = 0;
+let checks = 0;
+function check(ok, label, detail) {
+  checks++;
+  if (!ok) {
+    failures++;
+    console.error("FAIL " + label + (detail ? "\n  " + detail : ""));
+  }
+}
+
+function which(tool) {
+  const r = spawnSync("sh", ["-c", 'command -v "$1"', "sh", tool], { encoding: "utf8" });
+  const p = (r.stdout || "").trim();
+  return p.startsWith("/") ? p : "";
+}
+
+// ---- the pin ------------------------------------------------------------------------
+const pinLine = (name) => {
+  const m = SOURCE.match(new RegExp("^readonly " + name + "=([^\\s#]*)$", "m"));
+  return m ? m[1] : null;
+};
+const PIN = { version: pinLine("VERSION"), x86_64: pinLine("SHA256_X86_64"), aarch64: pinLine("SHA256_AARCH64") };
+const real = (d) => /^[0-9a-f]{64}$/.test(d || "");
+const placeholder = (d) => /^UNPINNED-/.test(d || "");
+check(/^\d+\.\d+\.\d+$/.test(PIN.version || ""), "pin: a version", PIN.version);
+for (const a of ["x86_64", "aarch64"])
+  check(real(PIN[a]) || placeholder(PIN[a]), `pin: ${a} is a digest or the marked placeholder`, PIN[a]);
+// The gate: an unpinned plugin must not ship. Red until the engine's
+// release digests are written in; NEXTHOP_ALLOW_UNPINNED=1 runs the rest.
+const shipsUnpinned = !(real(PIN.x86_64) && real(PIN.aarch64));
+if (shipsUnpinned && process.env.NEXTHOP_ALLOW_UNPINNED !== "1") {
+  check(false, "pin: bin/install-engine still carries the placeholder pin; write HopSense's "
+    + "published digests for nexthop-engine " + PIN.version + " (both arches) before this ships");
+}
+
+// ---- the folders -----------------------------------------------------------------
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexthop-engine-install-"));
+process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }));
+
+const NEEDED = ["sh", "cat", "cp", "mv", "rm", "mkdir", "chmod", "ls", "sha256sum", "mktemp",
+  "env", "dirname", "basename", "head", "cut", "tr", "sed", "grep", "stat", "sleep", "find",
+  "wc", "df", "id", "touch", "uname", "ln", "readlink", "timeout", "flock"];
+const REAL = {};
+for (const t of NEEDED) {
+  REAL[t] = which(t);
+  if (!REAL[t]) { console.log(`install_engine skipped (no ${t} here)`); process.exit(0); }
+}
+function toolDir(name, without) {
+  const d = path.join(root, name);
+  fs.mkdirSync(d);
+  for (const t of NEEDED) if (t !== without) fs.symlinkSync(REAL[t], path.join(d, t));
+  return d;
+}
+const tools = toolDir("tools", null);
+const toolsNoSha = toolDir("tools-no-sha", "sha256sum");
+
+const stubs = path.join(root, "stubs");
+fs.mkdirSync(stubs);
+const stub = (name, body) =>
+  fs.writeFileSync(path.join(stubs, name), "#!" + REAL.sh + "\n" + body, { mode: 0o755 });
+stub("curl", `
+for a in "$@"; do printf '%s\\n' "$a"; done > "$STUB_LOG/curl.args"
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "--output" ] && out=$a; prev=$a; done
+[ -n "$out" ] && stat -c '%a %n' "$(dirname "$out")" > "$STUB_LOG/curl.dir"
+case \${CURL_DO:-} in
+  file:*) cp "\${CURL_DO#file:}" "$out" ;;
+  exit:*) [ -n "$out" ] && printf 'partial' > "$out"; exit "\${CURL_DO#exit:}" ;;
+esac
+`);
+stub("uname", `
+case "$1" in
+  -m) printf '%s\\n' "\${FAKE_MACHINE:-x86_64}" ;;
+  *) printf '%s\\n' "\${FAKE_SYSTEM:-Linux}" ;;
+esac
+`);
+stub("df", `
+if [ -n "\${FAKE_DF_KB:-}" ]; then
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+  printf '/dev/fake 999999 1 %s 1%% /\\n' "$FAKE_DF_KB"
+  exit 0
+fi
+exec ${REAL.df} "$@"
+`);
+stub("id", `
+if [ "$1" = -u ] && [ -n "\${FAKE_UID:-}" ]; then printf '%s\\n' "$FAKE_UID"; exit 0; fi
+exec ${REAL.id} "$@"
+`);
+
+// ---- engines to serve ------------------------------------------------------------------
+// A stand-in engine: says its version as the engine's --version does, and
+// leaves a mark if it is ever run for anything else.
+function engine(name, says) {
+  const file = path.join(root, "engine-" + name);
+  fs.writeFileSync(file, "#!" + REAL.sh + "\n"
+    + `case "$1" in --version) printf '%s\\n' "${says}"; exit 0 ;; esac\n`
+    + `echo "ran $*" >> "\${ENGINE_MARK:-/dev/null}"\n`, { mode: 0o644 });
+  const sum = spawnSync(REAL.sha256sum, [file], { encoding: "utf8" }).stdout.split(" ")[0];
+  return { file, sum };
+}
+const V = PIN.version;
+const good = engine("good", `Nexthop ${V} (protocol 1, spec 1.3.5)`);
+const goodArm = engine("good-arm", `Nexthop ${V} (protocol 1, spec 1.3.5) arm`);
+const older = engine("older", "Nexthop 0.1.97 (protocol 1, spec 1.3.5)");
+const oldest = engine("oldest", "Nexthop 0.1.96 (protocol 1, spec 1.3.5)");
+const other = engine("other", `Nexthop ${V} (protocol 1, spec 1.3.5) not the one pinned`);
+const wrongVersion = engine("wrong-version", "Nexthop 0.1.90 (protocol 1, spec 1.3.5)");
+const broken = { file: path.join(root, "engine-broken") };
+fs.writeFileSync(broken.file, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 9, 9, 9, 9]));
+broken.sum = spawnSync(REAL.sha256sum, [broken.file], { encoding: "utf8" }).stdout.split(" ")[0];
+
+// The script pinned to engines made here, nothing else changed.
+function pinnedTo(x86, arm, version) {
+  let s = SOURCE;
+  const swap = (name, value) => {
+    const re = new RegExp("^readonly " + name + "=.*$", "m");
+    if (!re.test(s)) throw new Error("no " + name + " line");
+    s = s.replace(re, "readonly " + name + "=" + value);
+  };
+  swap("SHA256_X86_64", x86);
+  swap("SHA256_AARCH64", arm);
+  if (version) swap("VERSION", version);
+  const d = fs.mkdtempSync(path.join(root, "pinned-"));
+  const p = path.join(d, "install-engine");
+  fs.writeFileSync(p, s, { mode: 0o755 });
+  return p;
+}
+const local = pinnedTo(good.sum, goodArm.sum);
+const localOlder = pinnedTo(older.sum, goodArm.sum, "0.1.97");
+const localOldest = pinnedTo(oldest.sum, goodArm.sum, "0.1.96");
+const localWrong = pinnedTo(wrongVersion.sum, goodArm.sum);
+const localBroken = pinnedTo(broken.sum, goodArm.sum);
+
+// ---- a run -----------------------------------------------------------------------------
+let n = 0;
+function home() {
+  n++;
+  const h = path.join(root, "home-" + n);
+  fs.mkdirSync(h, { mode: 0o700 });
+  return h;
+}
+function run(script, o) {
+  o = o || {};
+  const h = o.home || home();
+  const logs = fs.mkdtempSync(path.join(root, "logs-"));
+  if (o.before) o.before(h);
+  const env = Object.assign({ PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs,
+    ENGINE_MARK: path.join(logs, "ran") }, o.env || {});
+  for (const k of Object.keys(env)) if (env[k] === null) delete env[k];
+  const r = spawnSync(REAL.sh, [script].concat(o.args || []), { env, cwd: root, encoding: "utf8" });
+  const read = (f) => (fs.existsSync(path.join(logs, f)) ? fs.readFileSync(path.join(logs, f), "utf8") : null);
+  return {
+    code: r.status, home: h,
+    out: (r.stdout || "").split("\n").filter(Boolean),
+    err: r.stderr || "",
+    curlArgs: read("curl.args") === null ? null : read("curl.args").split("\n").filter(Boolean),
+    curlDir: read("curl.dir"),
+    ran: read("ran"),
+  };
+}
+const describe = (r) => `code ${r.code}, out ${JSON.stringify(r.out)}, err ${JSON.stringify(r.err.trim())}`;
+const last = (r) => r.out[r.out.length - 1];
+const eroot = (h) => path.join(h, ".local", "share", "nexthop-engine");
+const link = (h, name) => { try { return fs.readlinkSync(path.join(eroot(h), name)); } catch (e) { return null; } };
+const versionsIn = (h) => { try { return fs.readdirSync(path.join(eroot(h), "versions")).sort(); } catch (e) { return []; } };
+const strays = (h) => {
+  try { return fs.readdirSync(eroot(h)).filter((f) => /^\.(staging|current\.new|previous\.new)/.test(f)); }
+  catch (e) { return []; }
+};
+const snapshot = (h) => JSON.stringify({ current: link(h, "current"), previous: link(h, "previous"), versions: versionsIn(h) });
+const target = (v, sum) => `versions/${v}-${sum}/nexthop-engine`;
+
+// ---- unpinned: nothing is fetched ----------------------------------------------------------
+if (shipsUnpinned) {
+  const r = run(SCRIPT, { env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 11 && JSON.stringify(r.out) === '["unpinned"]', "unpinned: says so", describe(r));
+  check(r.curlArgs === null, "unpinned: nothing downloaded");
+  const s = run(SCRIPT, { args: ["status"] });
+  check(s.code === 0 && s.out[0] === "pinned none" && s.out[1] === "installed none", "unpinned: status", describe(s));
+}
+
+// ---- a fresh install -------------------------------------------------------------------------
+{
+  const r = run(local, { env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 0 && JSON.stringify(r.out) === JSON.stringify(["downloading", "checking", "installing", "done"]),
+    "fresh: the stages, then done", describe(r));
+  check(link(r.home, "current") === target(V, good.sum), "fresh: current is the pinned version", link(r.home, "current"));
+  check(link(r.home, "previous") === null, "fresh: nothing before it");
+  const f = path.join(eroot(r.home), target(V, good.sum));
+  check(fs.existsSync(f) && fs.readFileSync(f, "utf8") === fs.readFileSync(good.file, "utf8")
+    && (fs.statSync(f).mode & 0o111) !== 0, "fresh: the engine itself, executable");
+  check((fs.statSync(eroot(r.home)).mode & 0o777) === 0o700, "fresh: its folder is private");
+  check(strays(r.home).length === 0, "fresh: nothing left of the staging", JSON.stringify(strays(r.home)));
+  check(r.ran === null, "fresh: run once, for --version only", r.ran);
+  const a = r.curlArgs || [];
+  check(a[0] === "-q", "fresh: curl reads no ~/.curlrc (-q first)", JSON.stringify(a));
+  const after = (flag) => { const i = a.indexOf(flag); return i >= 0 ? a[i + 1] : undefined; };
+  check(after("--proto") === "=https" && after("--proto-redir") === "=https", "fresh: HTTPS only, redirects too");
+  check(a.includes("--tlsv1.2") && a.includes("--fail"), "fresh: TLS 1.2 or later, an HTTP error fails");
+  check(Number(after("--max-filesize")) > 0 && Number(after("--max-filesize")) <= 64 * 1024 * 1024,
+    "fresh: at most 64 MB", after("--max-filesize"));
+  check(Number(after("--connect-timeout")) > 0 && Number(after("--max-time")) > 0, "fresh: connect and total timeouts");
+  const urls = a.filter((x) => /^[a-z]+:\/\//.test(x));
+  check(urls.length === 1 && urls[0] === ASSETS + good.sum && a[a.length - 1] === urls[0],
+    "fresh: one address, the engine by its digest", JSON.stringify(urls));
+  const [mode, dir] = (r.curlDir || "").trim().split(" ");
+  check(mode === "700" && path.dirname(dir || "") === eroot(r.home)
+    && /^\.staging\.[A-Za-z0-9]{8}$/.test(path.basename(dir || "")),
+    "fresh: into a private folder beside the versions", r.curlDir);
+  const s = run(local, { home: r.home, args: ["status"] });
+  check(JSON.stringify(s.out) === JSON.stringify([`pinned ${V}`, `installed ${V}`]), "fresh: status", describe(s));
+  // bin/agent runs what this made current, with the arguments given.
+  const ag = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env: { PATH: tools, HOME: r.home }, encoding: "utf8" });
+  check(ag.status === 0 && ag.stdout.trim() === `Nexthop ${V} (protocol 1, spec 1.3.5)`,
+    "fresh: bin/agent engine runs the current engine", ag.stdout + ag.stderr);
+  // Pressed again: nothing fetched.
+  const again = run(local, { home: r.home, env: { CURL_DO: "file:" + good.file } });
+  check(again.code === 3 && JSON.stringify(again.out) === '["up-to-date"]' && again.curlArgs === null,
+    "again: up to date, nothing fetched", describe(again));
+}
+// 64-bit ARM, under both of its names.
+for (const m of ["aarch64", "arm64"]) {
+  const r = run(local, { env: { CURL_DO: "file:" + goodArm.file, FAKE_MACHINE: m } });
+  const urls = (r.curlArgs || []).filter((x) => /^https:\/\//.test(x));
+  check(urls[0] === ASSETS + goodArm.sum && r.code === 0 && link(r.home, "current") === target(V, goodArm.sum),
+    `${m}: the ARM build`, describe(r));
+}
+
+// ---- updates: one rename, the version before kept -------------------------------------------
+{
+  const h = home();
+  run(localOldest, { home: h, env: { CURL_DO: "file:" + oldest.file } });
+  run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  check(link(h, "current") === target("0.1.97", older.sum) && link(h, "previous") === target("0.1.96", oldest.sum),
+    "update: 0.1.96 then 0.1.97, the first kept as previous", snapshot(h));
+  const st = run(local, { home: h, args: ["status"] });
+  check(JSON.stringify(st.out) === JSON.stringify([`pinned ${V}`, "installed 0.1.97"]), "update: status says behind", describe(st));
+  // The pin changed: a failed press changes nothing.
+  const before = snapshot(h);
+  for (const [label, script, env] of [
+    ["a mismatch", local, { CURL_DO: "file:" + other.file }],
+    ["no network", local, { CURL_DO: "exit:6" }],
+    ["over the cap", local, { CURL_DO: "exit:63" }],
+    ["an engine that says another version", localWrong, { CURL_DO: "file:" + wrongVersion.file }],
+    ["an engine that does not start", localBroken, { CURL_DO: "file:" + broken.file }],
+    ["a full disk", local, { CURL_DO: "file:" + good.file, FAKE_DF_KB: "1024" }],
+  ]) {
+    const r = run(script, { home: h, env });
+    check(r.code !== 0 && r.code !== 3, `failed update (${label}): not done`, describe(r));
+    check(snapshot(h) === before, `failed update (${label}): the engine before stays current, nothing removed`, snapshot(h));
+    check(strays(h).length === 0, `failed update (${label}): nothing left of the staging`, JSON.stringify(strays(h)));
+    check(r.ran === null, `failed update (${label}): the download never run for anything else`, r.ran);
+  }
+  // The update itself: 0.1.97 becomes previous, 0.1.96 goes.
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 0 && last(r) === "done", "update: done", describe(r));
+  check(link(h, "current") === target(V, good.sum) && link(h, "previous") === target("0.1.97", older.sum),
+    "update: current is new, previous the one it replaced", snapshot(h));
+  check(JSON.stringify(versionsIn(h)) === JSON.stringify([`0.1.97-${older.sum}`, `${V}-${good.sum}`].sort()),
+    "update: two versions kept, the oldest removed", JSON.stringify(versionsIn(h)));
+  // The kept one made current by hand (as if put back): the pinned one is
+  // made current again from what is already here, nothing fetched.
+  fs.unlinkSync(path.join(eroot(h), "current"));
+  fs.symlinkSync(target("0.1.97", older.sum), path.join(eroot(h), "current"));
+  const back = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(back.code === 0 && back.curlArgs === null && link(h, "current") === target(V, good.sum),
+    "kept version: made current again without a download", describe(back) + " " + snapshot(h));
+}
+// A pinned version on disk that is not the pinned build is fetched again.
+{
+  const h = home();
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  fs.appendFileSync(path.join(eroot(h), target(V, good.sum)), "tampered\n");
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 0 && r.curlArgs !== null
+    && fs.readFileSync(path.join(eroot(h), target(V, good.sum)), "utf8") === fs.readFileSync(good.file, "utf8"),
+    "a changed file in place: fetched and checked again", describe(r));
+}
+
+// ---- a download that is not the engine ------------------------------------------------------
+for (const [label, script, served] of [
+  ["mismatch", local, other.file],
+  ["the shipped pin", SCRIPT, good.file],
+]) {
+  if (label === "the shipped pin" && shipsUnpinned) continue;
+  const r = run(script, { env: { CURL_DO: "file:" + served } });
+  check(r.code === 6 && JSON.stringify(r.out) === JSON.stringify(["downloading", "checking", "checksum-mismatch"]),
+    label + ": refused, never reaches installing", describe(r));
+  check(link(r.home, "current") === null && versionsIn(r.home).length === 0 && strays(r.home).length === 0,
+    label + ": nothing put in place, nothing left", snapshot(r.home));
+  check(r.ran === null, label + ": never run", r.ran);
+  check(/deleted, nothing changed/.test(r.err), label + ": says it was deleted", r.err);
+}
+
+// ---- before anything is downloaded ------------------------------------------------------------
+for (const [label, opts, code, word] of [
+  ["riscv64", { env: { FAKE_MACHINE: "riscv64" } }, 7, "arch-not-supported"],
+  ["a Mac", { env: { FAKE_SYSTEM: "Darwin", FAKE_MACHINE: "arm64" } }, 7, "arch-not-supported"],
+  ["no curl", { env: { PATH: tools } }, 4, "no-curl"],
+  ["no sha256sum", { env: { PATH: stubs + ":" + toolsNoSha } }, 10, "no-tool"],
+  ["a full disk", { env: { FAKE_DF_KB: "1024" } }, 8, "disk-full"],
+  ["an argument", { args: ["--server"] }, 2, "usage"],
+  ["status and more", { args: ["status", "x"] }, 2, "usage"],
+  ["root", { env: { FAKE_UID: "0" } }, 1, "failed"],
+  ["no home", { env: { HOME: null } }, 1, "failed"],
+  ["current is not a link", { before: (h) => {
+    fs.mkdirSync(eroot(h), { recursive: true });
+    fs.writeFileSync(path.join(eroot(h), "current"), "mine");
+  } }, 1, "failed"],
+]) {
+  const r = run(local, Object.assign({}, opts, { env: Object.assign({ CURL_DO: "file:" + good.file }, opts.env || {}) }));
+  check(r.code === code && JSON.stringify(r.out) === JSON.stringify([word]), label + ": " + word, describe(r));
+  check(r.curlArgs === null, label + ": nothing downloaded");
+  check(strays(r.home).length === 0, label + ": nothing staged");
+}
+{
+  const h = home();
+  fs.mkdirSync(eroot(h), { recursive: true });
+  fs.writeFileSync(path.join(eroot(h), "current"), "mine");
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(fs.readFileSync(path.join(eroot(h), "current"), "utf8") === "mine", "a file where current goes is left as it is");
+}
+// One at a time: a second press while one holds the lock is busy.
+{
+  const h = home();
+  fs.mkdirSync(path.join(eroot(h), "versions"), { recursive: true });
+  const holder = spawn(REAL.flock, [path.join(eroot(h), ".lock"), REAL.sleep, "3"], { stdio: "ignore" });
+  spawnSync(REAL.sleep, ["0.5"]);
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 12 && JSON.stringify(r.out) === '["busy"]' && r.curlArgs === null, "busy: a second press waits for nothing", describe(r));
+  holder.kill("SIGKILL");
+}
+
+// ---- the download fails ---------------------------------------------------------------------------
+for (const [rc, code, word] of [
+  [6, 5, "no-network"], [7, 5, "no-network"], [28, 5, "no-network"], [35, 5, "no-network"],
+  [56, 5, "no-network"], [60, 5, "no-network"], [22, 9, "not-served"], [23, 1, "failed"], [2, 1, "failed"],
+]) {
+  const r = run(local, { env: { CURL_DO: "exit:" + rc } });
+  check(r.code === code && JSON.stringify(r.out) === JSON.stringify(["downloading", word]),
+    `curl exit ${rc}: ${word}`, describe(r));
+  check(link(r.home, "current") === null && strays(r.home).length === 0, `curl exit ${rc}: nothing kept`);
+}
+// The environment cannot move the pin, the version or the address.
+{
+  const r = run(local, { env: { CURL_DO: "file:" + other.file, SHA256_X86_64: other.sum, PIN: other.sum,
+    VERSION: "9.9.9", ASSETS: "https://elsewhere.example/x", NEED_KB: "0" } });
+  const urls = (r.curlArgs || []).filter((x) => /^https:\/\//.test(x));
+  check(urls[0] === ASSETS + good.sum, "environment: the address stays the pinned one", JSON.stringify(urls));
+  check(r.code === 6 && link(r.home, "current") === null, "environment: a digest from it is not believed", describe(r));
+}
+
+// ---- the script's text ------------------------------------------------------------------------------
+{
+  const code = SOURCE.split("\n").map((l) => l.replace(/^\s*#.*$/, "")).join("\n");
+  const pins = code.match(/^\s*(x86_64 \| amd64|aarch64 \| arm64)\) PIN=.*$/gm) || [];
+  check(JSON.stringify(pins.map((l) => l.trim())) === JSON.stringify(
+    ["x86_64 | amd64) PIN=$SHA256_X86_64 ;;", "aarch64 | arm64) PIN=$SHA256_AARCH64 ;;"]),
+    "text: the pin is only ever one of the two", JSON.stringify(pins));
+  check((code.match(/\bPIN=/g) || []).length === 3, "text: PIN set nowhere else (the two, and empty)");
+  check(pinLine("ASSETS") === ASSETS.replace(/\/$/, ""), "text: the address, a literal");
+  const runs = code.split("\n").filter((l) => /(^\s*|[;&|]\s*|\$\(\s*|`\s*)curl\b/.test(l));
+  check(runs.length === 1 && /^curl -q /.test(runs[0].trim()), "text: one download", JSON.stringify(runs));
+  check((code.match(/https:\/\//g) || []).length === 1, "text: one address in the code");
+  const at = (re) => { const m = re.exec(code); return m ? m.index : -1; };
+  const verify = at(/if ! digest_ok "\$file"/);
+  const exec = at(/"\$file" --version/);
+  const place = at(/mv "\$stage"/);
+  const sw = code.lastIndexOf("\nswitch\n");
+  check(verify > 0 && exec > verify && place > exec && sw > place,
+    "text: checked, then asked its version, then put in place, then made current",
+    `verify ${verify}, version ${exec}, place ${place}, switch ${sw}`);
+  check(/HOME\/\.local\/share\/nexthop-engine\b/.test(code)
+    && /HOME:-\/nonexistent\}\/\.local\/share\/nexthop-engine\/current/.test(fs.readFileSync(AGENT, "utf8")),
+    "text: bin/agent and install-engine name the same place");
+}
+
+// ---- bin/agent: one source a call, no fallback -------------------------------------------------------
+{
+  const h = home();
+  const hsBin = path.join(h, ".local", "bin");
+  fs.mkdirSync(hsBin, { recursive: true });
+  fs.writeFileSync(path.join(hsBin, "hopsense-agent"), "#!/bin/sh\necho hopsense \"$@\"\n", { mode: 0o755 });
+  const ag = (args) => spawnSync(REAL.sh, [AGENT].concat(args), { env: { PATH: tools, HOME: h }, encoding: "utf8" });
+  let r = ag(["engine", "stream"]);
+  check(r.status === 127 && r.stdout === "", "agent: no engine is 127, never HopSense instead", r.stdout);
+  r = ag(["hopsense", "stream", "--v", "1"]);
+  check(r.status === 0 && r.stdout.trim() === "hopsense stream --v 1", "agent: hopsense from ~/.local/bin", r.stdout);
+  check(ag(["nexthop", "stream"]).status === 64, "agent: an unknown source is refused");
+  check(ag([]).status === 64, "agent: no source is refused");
+  fs.unlinkSync(path.join(hsBin, "hopsense-agent"));
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(ag(["hopsense", "--version"]).status === 127, "agent: no HopSense is 127, never the engine instead");
+  r = ag(["engine", "--version"]);
+  check(r.status === 0 && /^Nexthop /.test(r.stdout), "agent: the engine once installed");
+}
+
+// ---- the panel's table is the script's ------------------------------------------------------------
+{
+  const src = fs.readFileSync(path.join(REPO, "agent.js"), "utf8");
+  const names = ["INSTALL_STAGES", "INSTALL_EXITS", "installStage", "installOutcome", "installFound",
+    "installStageWords", "installWords", "engineStatus", "engineBehind"];
+  const A = new Function(src + "\nreturn {" + names.map((x) => x + ": " + x).join(", ") + "};")();
+  const said = {};
+  for (const m of SOURCE.matchAll(/\bfinish (\d+) ([a-z-]+)\b/g)) said[m[1]] = m[2];
+  for (const k of Object.keys(said))
+    check(A.INSTALL_EXITS[k] === said[k], `table: exit ${k} is ${said[k]} in both`, String(A.INSTALL_EXITS[k]));
+  for (const k of Object.keys(A.INSTALL_EXITS))
+    check(said[k] === A.INSTALL_EXITS[k], `table: agent.js's exit ${k} is one the script uses`);
+  for (const s of A.INSTALL_STAGES) {
+    check(new RegExp("say " + s + "\\b").test(SOURCE), `table: the script says the stage ${s}`);
+    check(A.installStage(s + "\n") === s && A.installStageWords(s).endsWith("…"), `table: ${s} has words`);
+  }
+  check(A.installStage("done") === "" && A.installStage("x".repeat(9999)) === "", "table: a result is no stage");
+  check(A.installOutcome(42) === "failed" && A.installOutcome(null) === "failed", "table: an unknown code is failed");
+  check(A.installFound("done") && A.installFound("up-to-date") && !A.installFound("failed"),
+    "table: the engine is (re)started after done and up-to-date only");
+  const generic = A.installWords("failed");
+  for (const w of Object.values(A.INSTALL_EXITS))
+    if (w !== "failed" && w !== "usage")
+      check(A.installWords(w) && A.installWords(w) !== generic, `table: ${w} has words of its own`);
+  const st = A.engineStatus("pinned 0.1.98\ninstalled 0.1.97\n");
+  check(st.pinned === "0.1.98" && st.installed === "0.1.97" && A.engineBehind(st), "status: behind");
+  check(!A.engineBehind(A.engineStatus("pinned 0.1.98\ninstalled 0.1.98")), "status: current");
+  check(!A.engineBehind(A.engineStatus("pinned none\ninstalled 0.1.98")), "status: unpinned is never behind");
+  check(A.engineStatus("pinned none\ninstalled none").installed === "", "status: none");
+  check(A.engineStatus("installed ../../x y").installed === "", "status: junk refused");
+}
+
+// ---- only a press runs it --------------------------------------------------------------------------
+{
+  const qml = fs.readdirSync(REPO).filter((f) => f.endsWith(".qml"));
+  const calls = [];
+  const refs = [];
+  for (const f of qml) {
+    const lines = fs.readFileSync(path.join(REPO, f), "utf8").split("\n");
+    lines.forEach((l, i) => {
+      if (/\binstallEngine\s*\(/.test(l) && !/function installEngine\s*\(/.test(l)) calls.push(`${f}:${i + 1}: ${l.trim()}`);
+      if (/install-engine/.test(l) && !/objectName/.test(l) && !/^\s*\/\//.test(l)) refs.push(`${f}:${i + 1}: ${l.trim()}`);
+    });
+  }
+  check(calls.length >= 1 && calls.every((c) => /^AgentCard\.qml:\d+: onActivated:/.test(c)),
+    "press: only the card's buttons call it", JSON.stringify(calls));
+  const installs = refs.filter((r) => !/"status"/.test(r));
+  check(installs.length === 1 && /^BarWidget\.qml:/.test(installs[0]), "press: one process installs", JSON.stringify(refs));
+  check(refs.filter((r) => /"status"/.test(r)).every((r) => /^BarWidget\.qml:/.test(r)), "press: status asked from the bar entry only");
+  const card = fs.readFileSync(path.join(REPO, "AgentCard.qml"), "utf8");
+  check(/TapHandler \{\s*enabled: button\.active\s*onTapped: button\.activated\(\)/.test(card),
+    "press: the button acts on a tap only");
+  const panel = fs.readFileSync(path.join(REPO, "Panel.qml"), "utf8");
+  const ipc = panel.slice(panel.indexOf("IpcHandler"));
+  check(!/install/i.test(ipc.slice(0, ipc.indexOf("\n  }") + 1)), "press: no IPC command installs");
+}
+
+if (failures) {
+  console.error(`${failures} of ${checks} install-engine checks failed`);
+  process.exit(1);
+}
+console.log(`install_engine ok — ${checks} checks over ${n} homes`
+  + (shipsUnpinned ? " (UNPINNED: allowed by NEXTHOP_ALLOW_UNPINNED; red without it)" : ""));

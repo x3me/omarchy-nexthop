@@ -1,19 +1,40 @@
 #!/bin/sh
-# The one way this plugin reaches HopSense's agent: run this user's own
-# `hopsense-agent` with the arguments given, and nothing else.
+# The one way this plugin reaches what measures: `agent <source> <args...>`
+# runs that source's own program with the arguments given, and nothing else.
 #
-# Looked for on PATH first, then where HopSense's installer puts it
-# (~/.local/bin), because a session's PATH does not always carry that
-# folder. Nothing is downloaded or installed here; with no agent, exit 127
-# (the shell's own "command not found") and the panel says how to get one.
+#   engine    Nexthop's engine, ~/.local/share/nexthop-engine/current (the
+#             version bin/install-engine made current)
+#   hopsense  this user's own HopSense agent, `hopsense-agent`, from PATH
+#             first, then where HopSense installs itself (~/.local/bin),
+#             because a session's PATH does not always carry that folder
+#
+# The panel picks one source a session and names it on every call, so a
+# reply always comes from the program the panel believes it is reading;
+# nothing here falls back from one to the other. Nothing is downloaded or
+# installed here: with no such program, exit 127 (the shell's own "command
+# not found") and the panel says what to do. An unknown source is 64.
 #
 # Fixed argv: every caller passes its arguments as arguments, never as a
 # script, so nothing a caller holds is ever parsed by a shell.
 
-found=$(command -v hopsense-agent 2>/dev/null) || found=""
-for b in "$found" "${HOME:-/nonexistent}/.local/bin/hopsense-agent"; do
-  case $b in
-    /*) [ -f "$b" ] && [ -x "$b" ] && exec "$b" "$@" ;;
-  esac
-done
+source=${1:-}
+[ $# -gt 0 ] && shift
+case $source in
+  engine)
+    b=${HOME:-/nonexistent}/.local/share/nexthop-engine/current
+    [ -f "$b" ] && [ -x "$b" ] && exec "$b" "$@"
+    ;;
+  hopsense)
+    found=$(command -v hopsense-agent 2>/dev/null) || found=""
+    for b in "$found" "${HOME:-/nonexistent}/.local/bin/hopsense-agent"; do
+      case $b in
+        /*) [ -f "$b" ] && [ -x "$b" ] && exec "$b" "$@" ;;
+      esac
+    done
+    ;;
+  *)
+    echo "usage: agent engine|hopsense <arguments>" >&2
+    exit 64
+    ;;
+esac
 exit 127

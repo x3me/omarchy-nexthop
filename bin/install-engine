@@ -1,0 +1,251 @@
+#!/bin/sh
+# Installs or updates Nexthop's engine for this user, when a person presses
+# "Install Nexthop's engine" or "Update engine" in the panel, and does
+# nothing else. `install-engine status` says what is pinned and what is
+# installed, and changes nothing.
+#
+# The engine is one executable, `nexthop-engine`: HopSense's open-source
+# agent built under Nexthop's name (github.com/x3me/hopsense), headless,
+# with no updater, no account and no service to connect to. This plugin's
+# own Service runs it and stops it with the shell.
+#
+# One release is pinned here, by its version and by the SHA-256 of each
+# Linux build. The file is asked for by that digest, from hopsense.net, into
+# a private folder beside the installed versions, and checked against the
+# digest before it is used for anything; a file that does not match is
+# deleted. Only then is it started once, to say its version, put beside
+# the others and made current by one rename. Whatever goes wrong before
+# that rename, the engine that was current stays current; after it, the
+# one before is kept as well. Nothing here needs root, writes outside
+# ~/.local/share/nexthop-engine, or installs a service.
+#
+# The panel runs it with no arguments, or with `status` (fixed argv, as
+# bin/agent), and reads one word a line from stdout: the stage it is at
+# (downloading, checking, installing), then the result, which the exit code
+# repeats:
+#
+#   0 done                1 failed               2 usage
+#   3 up-to-date          4 no-curl              5 no-network
+#   6 checksum-mismatch   7 arch-not-supported   8 disk-full
+#   9 not-served         10 no-tool             11 unpinned
+#  12 busy
+#
+# `status` prints `pinned <version>|none` and `installed <version>|none`,
+# exit 0. A sentence for a person goes to stderr.
+set -u
+
+# ---- the release -------------------------------------------------------------
+# Bump the three together when a new engine matters to the plugin: the
+# version and each build's digest, as HopSense's release lists them.
+# PLACEHOLDER (2026-12-28): HopSense 0.1.98, which publishes the engine,
+# is not out yet. Until both digests below are real (64 hex digits), the
+# script downloads nothing and says `unpinned`, and test/install_engine.js
+# fails, so this cannot ship unpinned.
+readonly VERSION=0.1.98
+readonly SHA256_X86_64=UNPINNED-x86_64
+readonly SHA256_AARCH64=UNPINNED-aarch64
+# Served by digest, immutable: the address names the file it must be.
+readonly ASSETS=https://hopsense.net/updates/assets
+
+# The engine is about 10 MB; room for the download and the version kept.
+readonly NEED_KB=32768
+
+say() { printf '%s\n' "$1"; }
+finish() {   # finish <code> <word> <sentence>
+  printf 'install-engine: %s\n' "$3" >&2
+  say "$2"
+  exit "$1"
+}
+
+stage=""
+root=""
+cleanup() {
+  if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
+  if [ -n "$root" ]; then rm -f "$root/.current.new" "$root/.previous.new"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# roomy <folder>: false only when df says there is less than NEED_KB free.
+# A df that cannot say is no reason to refuse.
+roomy() {
+  kb=$(df -Pk "$1" 2>/dev/null | { read -r _ ; read -r _ _ _ a _ ; printf '%s' "${a:-}"; })
+  case $kb in '' | *[!0-9]*) return 0 ;; esac
+  [ "$kb" -ge "$NEED_KB" ]
+}
+no_room() {
+  finish 8 disk-full "not enough free disk space in $1: the engine needs about $((NEED_KB / 1024)) MB"
+}
+# A pin is 64 lowercase hex digits; anything else is the placeholder.
+pinned() {
+  case $1 in *[!0-9a-f]* | '') return 1 ;; esac
+  [ "${#1}" -eq 64 ]
+}
+# The version a `versions/<version>-<digest>/nexthop-engine` link names.
+version_of() {
+  d=${1%/nexthop-engine}
+  d=${d##*/}
+  case $d in *-*) printf '%s' "${d%-*}" ;; esac
+}
+
+case $# in
+  0) mode=install ;;
+  1) [ "$1" = status ] || finish 2 usage "takes no arguments, or status"
+     mode=status ;;
+  *) finish 2 usage "takes no arguments, or status" ;;
+esac
+case ${HOME:-} in
+  /*) [ -d "$HOME" ] || finish 1 failed "the home folder $HOME does not exist" ;;
+  *) finish 1 failed "HOME is not set" ;;
+esac
+
+# Where bin/agent runs it from: current, a link to one version's file.
+root=$HOME/.local/share/nexthop-engine
+versions=$root/versions
+current=$root/current
+previous=$root/previous
+
+# ---- this computer -------------------------------------------------------------
+machine=$(uname -m 2>/dev/null) || machine=""
+[ "$(uname -s 2>/dev/null)" = Linux ] || machine="$(uname -s 2>/dev/null) $machine"
+case $machine in
+  x86_64 | amd64) PIN=$SHA256_X86_64 ;;
+  aarch64 | arm64) PIN=$SHA256_AARCH64 ;;
+  *) PIN="" ;;
+esac
+
+if [ "$mode" = status ]; then
+  if pinned "$PIN"; then say "pinned $VERSION"; else say "pinned none"; fi
+  have=""
+  if [ -L "$current" ] && [ -f "$current" ] && [ -x "$current" ]; then
+    have=$(version_of "$(readlink "$current" 2>/dev/null)")
+  fi
+  say "installed ${have:-none}"
+  exit 0
+fi
+
+[ "$(id -u)" != 0 ] || finish 1 failed "run this as your own user, not as root"
+[ -n "$PIN" ] || finish 7 arch-not-supported "Nexthop's engine is built for x86_64 and 64-bit ARM (aarch64) Linux, and this computer is $machine"
+pinned "$PIN" || finish 11 unpinned "this Nexthop was released before its engine was published; nothing to install yet"
+command -v curl >/dev/null 2>&1 || finish 4 no-curl "this computer has no curl, which the download needs"
+for t in sha256sum mktemp; do
+  command -v "$t" >/dev/null 2>&1 || finish 10 no-tool "this computer has no $t, which the install needs"
+done
+
+target=versions/$VERSION-$PIN/nexthop-engine
+# digest_ok <file>: the file is the pinned build.
+digest_ok() {
+  got=$(sha256sum < "$1" 2>/dev/null) || got=""
+  [ "${got%% *}" = "$PIN" ]
+}
+# switch: make the pinned version current with one rename, keep the one it
+# replaces as previous, and remove every other version.
+switch() {
+  old=""
+  if [ -L "$current" ]; then old=$(readlink "$current" 2>/dev/null) || old=""; fi
+  rm -f "$root/.current.new"
+  if ! ln -s "$target" "$root/.current.new" || ! mv -f "$root/.current.new" "$current"; then
+    finish 1 failed "could not make the new engine current; the one before stays"
+  fi
+  if [ -n "$old" ] && [ "$old" != "$target" ]; then
+    rm -f "$root/.previous.new"
+    ln -s "$old" "$root/.previous.new" && mv -f "$root/.previous.new" "$previous"
+  fi
+  kept=""
+  if [ -L "$previous" ]; then kept=$(readlink "$previous" 2>/dev/null) || kept=""; fi
+  for d in "$versions"/*; do
+    [ -d "$d" ] || continue
+    rel=versions/${d##*/}/nexthop-engine
+    [ "$rel" = "$target" ] || [ "$rel" = "$kept" ] || rm -rf "$d"
+  done
+}
+
+# ---- one at a time -------------------------------------------------------------
+# Something other than a link where current goes is left alone, and said.
+if [ -e "$current" ] && [ ! -L "$current" ]; then
+  finish 1 failed "$current is not a link; leaving it as it is"
+fi
+mkdir -p "$versions" 2>/dev/null || {
+  roomy "$HOME" || no_room "$HOME"
+  finish 1 failed "could not make $versions"
+}
+chmod 700 "$root" 2>/dev/null
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$root/.lock" || finish 1 failed "could not open $root/.lock"
+  flock -n 9 || finish 12 busy "another install of the engine is running"
+fi
+
+# ---- already here? -------------------------------------------------------------
+# The pinned build in place and current: nothing to do. In place, checked,
+# and not current (the version kept from before): made current again.
+if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
+  if [ "$(readlink "$current" 2>/dev/null)" = "$target" ]; then
+    finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
+  fi
+  switch
+  finish 0 done "Nexthop's engine $VERSION is current again"
+fi
+
+# ---- a private folder ------------------------------------------------------------
+roomy "$root" || no_room "$root"
+umask 077
+stage=$(mktemp -d "$root/.staging.XXXXXXXX") || {
+  stage=""
+  roomy "$root" || no_room "$root"
+  finish 1 failed "could not make a private folder in $root"
+}
+file=$stage/nexthop-engine
+
+# ---- the download ------------------------------------------------------------------
+# HTTPS only, redirects included, TLS 1.2 or later; an HTTP error is a
+# failure, not a page saved as the engine; never more than 64 MB; given up
+# when it cannot connect in 20 s, crawls under 2 KB/s for a minute or runs
+# past 15 minutes. -q first: no ~/.curlrc adds an option of its own.
+say downloading
+curl -q --silent --show-error --fail --proto =https --proto-redir =https --tlsv1.2 \
+  --location --max-redirs 3 --max-filesize 67108864 \
+  --connect-timeout 20 --speed-limit 2048 --speed-time 60 --max-time 900 \
+  --output "$file" "$ASSETS/$PIN"
+rc=$?
+case $rc in
+  0) ;;
+  5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 60 | 92)
+    finish 5 no-network "could not reach hopsense.net (curl exit $rc)" ;;
+  22) finish 9 not-served "hopsense.net did not send Nexthop's engine $VERSION (curl exit 22)" ;;
+  23) roomy "$root" || no_room "$root"
+      finish 1 failed "could not save the download (curl exit 23)" ;;
+  63) rm -f "$file"
+      finish 6 checksum-mismatch "the download is larger than Nexthop's engine $VERSION; deleted, nothing changed" ;;
+  *) finish 1 failed "the download stopped (curl exit $rc)" ;;
+esac
+
+# ---- the check, before it is used for anything ------------------------------------------
+say checking
+if ! digest_ok "$file"; then
+  rm -f "$file"
+  finish 6 checksum-mismatch "the download does not match Nexthop's engine $VERSION's checksum; deleted, nothing changed"
+fi
+
+# ---- in place, only now ------------------------------------------------------------------
+# Started once from the private folder to say its version: a build for
+# another machine, or a broken one, is refused here and changes nothing.
+say installing
+chmod 755 "$file" || finish 1 failed "could not make the engine executable"
+if command -v timeout >/dev/null 2>&1; then
+  said=$(timeout 10 "$file" --version 2>/dev/null </dev/null) || said=""
+else
+  said=$("$file" --version 2>/dev/null </dev/null) || said=""
+fi
+set -f
+# shellcheck disable=SC2086
+set -- $said
+set +f
+[ "${2:-}" = "$VERSION" ] || finish 1 failed "the engine did not say it is $VERSION; nothing changed"
+rm -rf "${root:?}/versions/$VERSION-$PIN"
+mv "$stage" "$root/versions/$VERSION-$PIN" || {
+  roomy "$root" || no_room "$root"
+  finish 1 failed "could not put the engine in place; nothing changed"
+}
+stage=""
+switch
+finish 0 done "Nexthop's engine $VERSION is installed: $root/$target"
