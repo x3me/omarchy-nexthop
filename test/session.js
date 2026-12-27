@@ -213,11 +213,40 @@ check(!/Session \{/.test(bar) && /readonly property var session: root\.service\n
   "the bar keeps no session of its own: the Service is the one owner");
 check(/root\.session\.restartEngine\(\)/.test(bar), "an install asks the Service to start the engine");
 const panel = code("Panel.qml");
+// Every call names the source, and every reply carries the reset number.
+check(bar.includes('function agentCommand(args) { return ["sh", root.agentBin, root.source].concat(args) }'),
+  "the bar's calls name the source");
+check(panel.includes('function agentCommand(args) { return ["sh", root.pluginDir + "/bin/agent", root.source].concat(args) }'),
+  "the panel's calls name the source");
+check(panel.includes("onStreamFinished: if (rd.askedGen === root.readGen) rd.answered(text)"),
+  "a read answered under another source is dropped");
+check(panel.includes("var q = root.writeQueue.filter(function (w) { return w.gen === root.readGen })")
+  && panel.includes('if (same && typeof then === "function") then(code)'),
+  "a queued write for another source is dropped, and a late one's follow-up too");
+check((bar.match(/if \(root\.streamGen !== root\.readGen\) return/g) || []).length === 2,
+  "the stream's lines and exit under another source are dropped");
+check(/onSourceGenChanged: root\.sourceReset\(\)/.test(bar) && /onSessionChanged: root\.sourceReset\(\)/.test(bar),
+  "a new source or session resets the reading");
+// Nexthop 0.2's history: offered for removal only where its own files are,
+// once nexthopd is confirmed gone, by its exact path.
+check(panel.includes(`'if [ -f "$1/history.db" ] || [ -f "$1/nexthopd.lock" ]; then echo yes; else echo no; fi'`),
+  "the old history is recognised by 0.2's own files, not by a folder of that name");
+check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hostWidget\.retired\)/.test(panel),
+  "the old history's removal is offered only once nexthopd is confirmed gone");
+check(code("SwitchCard.qml").includes('text: "rm -r " + Agent.shellWord(card.panel.stateDir)'),
+  "the removal line is the exact path, quoted when it needs to be");
+for (const f of fs.readdirSync(REPO).filter((x) => x.endsWith(".qml")))
+  check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
 check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
   && /if \(!Agent\.reportCopyable\(code, reportRead\.out, root\.reportGen, root\.readGen\)\)/.test(panel)
   && (panel.match(/copyProc\.running = true/g) || []).length === 1,
   "Copy report: read under one source, copied only if still that source's and whole");
 check(!/\| wl-copy/.test(panel), "no report is piped straight to the clipboard");
+const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("// Later, not inside the change"));
+check(/if \(writes === null\) return/.test(carry) && (carry.match(/writeSetting\("settingsCarried", true\)/g) || []).length === 2
+  && /if \(left > 0\) return\s*root\.carrying = false\s*if \(!failed\) root\.writeSetting\("settingsCarried", true\)/.test(carry),
+  "the carry-over is marked done only when there was nothing to write, or every write succeeded");
+check(/Agent\.carryOver\(/.test(carry) && !/metered_checks/.test(carry), "the carry-over's writes are agent.js carryOver's alone");
 
 if (problems.length) {
   for (const p of problems) console.error("FAIL " + p);

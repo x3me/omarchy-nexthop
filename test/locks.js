@@ -130,6 +130,10 @@ try {
   fs.writeFileSync(path.join(base, "nexthop-engine"), "while :; do sleep 1; done\n");
   const named = spawn(SH, [path.join(base, "nexthop-engine"), "run"], { cwd: a.cwd, stdio: "ignore" });
   children.push(named.pid);
+  // A lookalike: its argv names a version's engine and `run`, but the
+  // kernel says its executable is the system's sh.
+  const lookalike = spawn(SH, ["run"], { argv0: a.exe, cwd: a.cwd, stdio: "ignore" });
+  children.push(lookalike.pid);
   sleep(700);
   // (the event loop has to run once for elsewherePid)
   setTimeout(() => {}, 0);
@@ -148,9 +152,11 @@ try {
       check(out.includes("owned " + owned.pid), "this shell's own engine: owned", JSON.stringify(out));
       check(out.includes("elsewhere " + elsewherePid), "another living parent's: elsewhere", JSON.stringify(out));
       check(out.includes("stopped " + orphanPid), "the orphan: stopped", JSON.stringify(out));
-      check(!out.some((l) => l.endsWith(" " + notRun.pid) || l.endsWith(" " + named.pid)),
-        "a first argument other than run, and an executable not a version's: not engines", JSON.stringify(out));
-      check(alive(owned.pid) && alive(elsewherePid) && alive(notRun.pid) && alive(named.pid),
+      check(!out.some((l) => l.endsWith(" " + notRun.pid) || l.endsWith(" " + named.pid) || l.endsWith(" " + lookalike.pid)),
+        "a first argument other than run, an executable not a version's, an argv that only names one: not engines",
+        JSON.stringify(out));
+      check(fs.readFileSync(`/proc/${lookalike.pid}/cmdline`, "utf8").split("\0")[0] === a.exe, "the lookalike's argv names the engine");
+      check(alive(owned.pid) && alive(elsewherePid) && alive(notRun.pid) && alive(named.pid) && alive(lookalike.pid),
         "nothing but the orphan was signalled");
       check(!alive(orphanPid), "the orphan has exited when the helper says stopped");
 
