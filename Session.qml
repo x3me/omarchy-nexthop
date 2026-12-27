@@ -48,6 +48,7 @@ Item {
     if (Agent.SOURCES.indexOf(s) < 0 || s === root.source) return
     root.source = s
     root.sourceGen += 1
+    if (root.supervise) console.info("nexthop: reading " + Agent.sourceName(s))
   }
   // Use HopSense: a press, once HopSense runs (the engine gave way, or the
   // panel offers it). The engine is stopped first; it would give way anyway.
@@ -154,6 +155,7 @@ Item {
     root.engineState = "running"
     root.engineStartedAt = Date.now()
     engine.running = true
+    console.info("nexthop: engine started")
   }
   function stopEngine() {
     restartTimer.stop()
@@ -176,6 +178,10 @@ Item {
 
   function engineExited(code) {
     var ranMs = Date.now() - root.engineStartedAt
+    // One line an exit, in the shell's log: rare, and the only record of
+    // what the supervisor saw.
+    console.info("nexthop: engine exited " + code + " after " + Math.round(ranMs / 1000) + " s ("
+      + (root.stopping ? "stopped" : Agent.engineExit(code)) + ")")
     if (root.stopping) {
       root.stopping = false
       root.engineState = root.engineState === "yielded" ? "yielded" : "stopped"
