@@ -157,12 +157,15 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
     && M({ on: true, answer: "running" }, { running: false, asked: null, outcome: { result: "failed" } }) === "failed",
     "then the agent's own outcome settles it");
   check(M({ on: true, answer: "waiting" }, { running: false, asked: null, outcome: null }) === "running", "no outcome yet: still running");
+  check(M({ on: true, answer: "running" }, { running: true, asked: null, outcome: { result: "ok" } }) === "running"
+    && M({ on: true, answer: "waiting" }, { running: false, asked: 5, outcome: { result: "failed" } }) === "running",
+    "running or asked again beats the outcome of the check before");
   check(A.BAR_MARK_MS >= 3000 && A.BAR_MARK_MS <= 30000, "done or failed shows for a few seconds");
   const panel = code("Panel.qml");
   const bar = code("BarWidget.qml");
   check(/if \(root\.speedGate\.fromBar && !root\.speedGate\.confirmed\)\s*root\.barAsk = \{ on: true, answer: "", checkOk: null \}/.test(panel),
     "marked only for the bar's one-press check, once its call is written");
-  check(/root\.barAsk = said \? \{ on: true, answer: ans \? ans\.result : "error", checkOk: ans \? ans\.checkOk : null \}\s*: \{ on: false, answer: "", checkOk: null \}/.test(panel),
+  check(/if \(root\.barAsk\.on && root\.barAsk\.answer === ""\)\s*root\.barAsk = said \? \{ on: true, answer: ans \? ans\.result : "error", checkOk: ans \? ans\.checkOk : null \}\s*: \{ on: false, answer: "", checkOk: null \}/.test(panel),
     "its answer settles it; an abandoned call clears it");
   check(/if \(barMark === "done" \|\| barMark === "failed"\) barMarkClear\.restart\(\)/.test(panel)
     && /Timer \{ id: barMarkClear; interval: Agent\.BAR_MARK_MS;/.test(panel), "done or failed clears after a few seconds");

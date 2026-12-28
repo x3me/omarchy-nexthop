@@ -274,12 +274,13 @@ omarchy plugin update io.github.x3me.nexthop
 
 ## Using it
 
-- **Bar widget**: the index, the lag figure, or just the icon
-  (`displayMode` on the widget's entry in `~/.config/omarchy/shell.json`).
-  Colour is the verdict; during an outage it shows how long you've been
-  down. Click opens the panel, middle-click asks for a speed check (on a
-  phone's hotspot, or with checks allowed on metered links, it opens the
-  panel with the check's cost and waits for your press there).
+- **Bar widget**: the index, the lag figure, or just the icon (Settings,
+  *Bar shows*). Colour is the verdict; during an outage it shows how long
+  you've been down, and "measuring…" until the agent has scored its first
+  minute. Click opens the panel; middle-click asks for a speed check, marked
+  beside the figure while it runs, then done or failed (on a phone's
+  hotspot, or with checks allowed on metered links, it opens the panel with
+  the check's cost and waits for your press there).
 - **Panel tabs**: Overview (is it me or is it them), Latency (5 minutes to
   7 days, per-leg stats, the instruments, latency while in use), Speed (the
   speed checks and the last peak test), Wi-Fi (the local leg in detail,
