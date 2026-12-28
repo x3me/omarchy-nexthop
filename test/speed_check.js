@@ -275,6 +275,16 @@ const privOn = { route: { network_kind: "wifi" }, settings: { metered_checks: tr
   q.press(true);
   q.reset();
   check(q.answerVerify(0) === "none" && q.client === null && q.s.phase === "", "a saved choice asked under the old source: dropped, slot freed");
+  // An end that is not the current attempt's (another source's number)
+  // never frees its slot or says anything.
+  const u = panelSim(agentFake("off"), privOff);
+  u.press(false); u.answerVerify(0);
+  check(A.speedEnded(u.s, u.gen + 7) === false && u.s.phase === "asking", "a stray end leaves the current attempt's slot alone");
+  // A saved-choice ask that failed, whatever it printed, is not off.
+  const x = panelSim(agentFake("off"), privOff);
+  x.press(true);
+  check(A.speedVerified(x.s, { code: 1, text: "metered_checks off\n", gen: x.gen, nowGen: x.gen, free: true, now: 1 }) === "arm-show",
+    "an ask that exited 1, even printing off, is not off");
   // A client that never starts: no exit comes; the slot is freed and the
   // press said as not asked.
   const r = panelSim(agentFake("off"), privOff);
