@@ -145,11 +145,21 @@ for (const [w, h] of [[120, 22], [60, 22], [200, 22], [120, 16], [40, 12]]) {
   checks++;
   if (JSON.stringify(repaints) !== JSON.stringify(["onSeriesChanged", "onSparkScaleChanged", "onWidthChanged", "onHeightChanged", "onTonesChanged"]))
     bad.push(`PathChain: the canvas repaints on ${repaints.join(", ")}`);
-  const anims = qml.match(/NumberAnimation on \w+ \{[^}]*\}/g) || [];
+  // One animation, the ring's, a few pulses and never endless: any running
+  // animation has the shell draw every frame (7.4 % of a core on a
+  // 3840x2160 screen for an endless pulse of one small item).
+  const anims = qml.match(/NumberAnimation[^{]*\{[^}]*\}/g) || [];
   checks++;
-  if (anims.length !== 1 || !/NumberAnimation on phase/.test(anims[0])
-      || !/running: ring\.visible && root\.motionOk/.test(anims[0]))
+  if (anims.length !== 1 || !/target: ring\s+property: "phase"/.test(anims[0])
+      || !/loops: 3\b/.test(anims[0]) || /Infinite|running:/.test(anims[0])
+      || !/onFinished: ring\.pulsing = false/.test(anims[0]))
     bad.push(`PathChain: the animations are ${JSON.stringify(anims)}`);
+  checks++;
+  if (!/ring\.pulsing = ring\.visible && ring\.motion\s+if \(ring\.pulsing\) pulse\.start\(\)/.test(qml)
+      || !/onVisibleChanged: pulseAgain\(\)/.test(qml) || !/onMotionChanged: pulseAgain\(\)/.test(qml)
+      || !/readonly property var shape: Spark\.ringShape\(phase, motion && pulsing\)/.test(qml)
+      || /Animation\.Infinite/.test(qml))
+    bad.push("PathChain: the ring does not pulse on appearing and then hold still");
   checks++;
   if (!/visible: spark\.visible && spark\.ringPos !== null/.test(qml)
       || !/Spark\.ringAt\(width, height, series, \{\s*max: sparkScale, live: root\.sparkLive/.test(qml))

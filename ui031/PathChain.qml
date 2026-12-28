@@ -360,9 +360,13 @@ Item {
 
         // The ring on the newest mark: it says the reading is live, so it
         // is gone the moment the panel calls the data stale, and on a gap.
-        // Its own small item, over the canvas in the canvas's coordinates,
-        // whose size and opacity animate (Spark.ringShape); still when the
-        // desktop's motion is off.
+        // Its own small item, over the canvas in the canvas's coordinates
+        // (Spark.ringAt). It pulses three times when it appears (the
+        // Overview opened, or the reading live again), then stays as the
+        // still ring the desktop's motion-off setting always had: any
+        // animation, however small, has the shell draw every frame, and a
+        // pulse for as long as the Overview was open cost 7.4 % of a core on
+        // a 3840x2160 screen even with the canvases left alone.
         readonly property var ringPos: Spark.ringAt(width, height, series, {
           max: sparkScale, live: root.sparkLive, downColor: downTone, colorFor: leg.colorFn
         })
@@ -370,7 +374,9 @@ Item {
           id: ring
           visible: spark.visible && spark.ringPos !== null
           property real phase: 0
-          readonly property var shape: Spark.ringShape(phase, root.motionOk)
+          property bool pulsing: false
+          readonly property bool motion: root.motionOk
+          readonly property var shape: Spark.ringShape(phase, motion && pulsing)
           // A Rectangle's border is drawn inside its edge; the canvas's arc
           // was stroked across its radius, so the edge is the radius plus
           // half the stroke.
@@ -384,10 +390,22 @@ Item {
           border.color: spark.ringPos ? spark.ringPos.color : "transparent"
           opacity: shape.alpha
           antialiasing: true
-          NumberAnimation on phase {
-            running: ring.visible && root.motionOk
-            loops: Animation.Infinite
+
+          function pulseAgain() {
+            pulse.stop()
+            ring.pulsing = ring.visible && ring.motion
+            if (ring.pulsing) pulse.start()
+          }
+          onVisibleChanged: pulseAgain()
+          onMotionChanged: pulseAgain()
+          Component.onCompleted: pulseAgain()
+          NumberAnimation {
+            id: pulse
+            target: ring
+            property: "phase"
             from: 0; to: 1; duration: 1400
+            loops: 3
+            onFinished: ring.pulsing = false
           }
         }
       }
