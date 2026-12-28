@@ -70,6 +70,7 @@ BarWidget {
   // is thrown away.
   property int readGen: 0
   function sourceReset() {
+    root.streamDamaged = false
     root.readGen += 1
     root.streamGen = -1
     root.live = null
@@ -134,12 +135,18 @@ BarWidget {
     onExited: function (code, status) { root.streamExited(code) }
   }
 
-  // The engine's file failed its digest (the Service's run had 65): no
-  // call executes it, so the stream is not started, or started again,
-  // until an install puts it right (the press restarts the engine, then
-  // the stream). bin/agent refuses it too (65), whoever asks.
+  // The engine's file failed its digest (the Service's run had 65, or the
+  // stream did): no call executes it, so the stream is not started, or
+  // started again, until an install puts it right (the press restarts the
+  // engine, then the stream). bin/agent refuses it too (65), whoever asks.
+  // A 65 seen by the stream alone, while the Service's engine still runs
+  // from the file it checked, is latched (`streamDamaged`) until that
+  // repair or a new source: the readiness it takes away changes what the
+  // stream carries, and that change must not start it again.
+  property bool streamDamaged: false
   function streamWithheld() {
-    return root.source === "engine" && !!root.session && root.session.engineState === "damaged"
+    return root.source === "engine"
+      && (root.streamDamaged || (!!root.session && root.session.engineState === "damaged"))
   }
   onEngineStateChanged: {
     if (!root.streamWithheld()) return
@@ -192,6 +199,7 @@ BarWidget {
       root.appsData = null
     }
     // Not its own build: not tried again until it is installed again.
+    if (why === "damaged") root.streamDamaged = true
     if (why === "damaged" || root.streamWithheld()) return
     root.failures += 1
     retryStream.interval = Math.min(60000, 2000 * Math.pow(2, Math.min(5, root.failures - 1)))
@@ -286,6 +294,7 @@ BarWidget {
       // The Service starts it, or starts it again on the new version: the
       // one owner of the engine, reached here through the shell.
       if (Agent.installFound(root.installOutcome) && root.session) {
+        root.streamDamaged = false   // repaired: the latch lifts
         root.session.restartEngine()
         root.checkAgain()
       }

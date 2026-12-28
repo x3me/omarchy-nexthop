@@ -262,6 +262,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       equal(sessionAfter(r), { retired: false, started: false },
             `held, the table ${listing}: no start, no removal offered`);
     }
+    // A folder above the lock that may not be searched (after the holder
+    // took it): a test of the file then says "not there" as if it were
+    // missing, which is no proof. Unknown, for the lock's own folder and
+    // for the state folder above it; search given back, still held.
+    if (!asRoot) {
+      for (const dir of [path.dirname(oldLock), stateHome]) {
+        fs.chmodSync(dir, 0o600);
+        try {
+          r = run("");
+          equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"],
+                `held, ${path.basename(dir)} not searchable: unknown, never free`);
+          equal(sessionAfter(r), { retired: false, started: false },
+                `held, ${path.basename(dir)} not searchable: no start, no removal offered`);
+        } finally { fs.chmodSync(dir, 0o700); }
+        r = run("");
+        equal([r.code, r.out[r.out.length - 1], sessionAfter(r).started], [1, "old-lock held " + holder.pid, false],
+              `${path.basename(dir)} searchable again: still held, still no start`);
+      }
+    }
     holder.kill("SIGUSR1");
     await sleep(400);
     r = run("");
@@ -280,6 +299,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = run("", noLockState);
     equal([r.code, r.out[r.out.length - 1], fs.readdirSync(path.join(noLockState, "nexthop"))], [0, "old-lock free", ["history.db"]],
           "0.2's folder with no lock file: free, and nothing created");
+    // No `timeout` to bound the try: no try, unknown (a free lock is not
+    // taken as free unproven); no lock file needs no try.
+    {
+      const noTimeout = path.join(base, "bin-no-timeout");
+      fs.mkdirSync(noTimeout);
+      for (const d of String(process.env.PATH).split(":")) {
+        let names = [];
+        try { names = fs.readdirSync(d); } catch (e) { continue; }
+        for (const nm of names) {
+          if (nm === "timeout" || fs.existsSync(path.join(noTimeout, nm))) continue;
+          try { fs.symlinkSync(path.join(d, nm), path.join(noTimeout, nm)); } catch (e) {}
+        }
+      }
+      const bare = (state) => spawnSync("sh", [SCRIPT, ours], { encoding: "utf8", timeout: 30000,
+        env: Object.assign({}, process.env, { PATH: fakeBin + ":" + noTimeout, SYSTEMCTL_LOG: log, UNIT_SHOW: "",
+                                              XDG_STATE_HOME: state }) });
+      let rr = bare(stateHome);
+      equal([rr.status, rr.stdout.trim().split("\n").pop()], [1, "old-lock unknown"], "no timeout: the try is not made, unknown");
+      rr = bare(noLockState);
+      equal([rr.status, rr.stdout.trim().split("\n").pop()], [0, "old-lock free"], "no timeout, no lock file: free");
+    }
+    // A fresh home: no ~/.local at all, XDG_STATE_HOME unset.
+    const freshHome = path.join(base, "fresh-home");
+    fs.mkdirSync(freshHome);
+    r = run("", "", freshHome);
+    equal([r.code, r.out[r.out.length - 1], fs.readdirSync(freshHome)], [0, "old-lock free", []],
+          "a fresh home with no state folder: free, and nothing created");
+    equal(sessionAfter(r), { retired: true, started: true }, "a fresh home: the engine starts");
     // A lock of another kind on it, a link where it goes, and a state
     // folder that cannot be told from here.
     const posix = spawn(py, ["-c", "import fcntl, os, time\n"

@@ -301,11 +301,21 @@ check(/onReadGenChanged: \{[^}]*root\.reportState = ""\s*root\.reportGen = -1/.t
 // A build that failed its digest is never executed by the widget either:
 // the stream is withheld while the Service says so, stopped when it comes
 // to say so, and never retried after bin/agent's 65.
-check(/function streamWithheld\(\) \{\s*return root\.source === "engine" && !!root\.session && root\.session\.engineState === "damaged"\s*\}/.test(bar)
+check(/function streamWithheld\(\) \{\s*return root\.source === "engine"\s*&& \(root\.streamDamaged \|\| \(!!root\.session && root\.session\.engineState === "damaged"\)\)\s*\}/.test(bar)
   && /function startStream\(\) \{\s*if \(root\.source === ""\) return\s*if \(root\.streamWithheld\(\)\) \{ root\.agentStatus = "damaged"; return \}/.test(bar),
   "the stream is not started while the engine's file fails its digest");
 check(/onEngineStateChanged: \{\s*if \(!root\.streamWithheld\(\)\) return\s*retryStream\.stop\(\)[\s\S]{0,200}if \(stateStream\.running\) \{ root\.restarting = false; stateStream\.running = false \}/.test(bar),
   "a stream already running is stopped, not restarted, when the engine is found damaged");
+// A 65 the stream alone saw (the Service's engine still running) is latched
+// for that source until a repair or a new source: the readiness it takes
+// away changes the stream's arguments, and that must not start it again.
+check(/if \(why === "damaged"\) root\.streamDamaged = true\n\s*if \(why === "damaged" \|\| root\.streamWithheld\(\)\) return/.test(bar)
+  && /function sourceReset\(\) \{\s*root\.streamDamaged = false/.test(bar)
+  && /if \(Agent\.installFound\(root\.installOutcome\) && root\.session\) \{\s*root\.streamDamaged = false/.test(bar)
+  && (bar.match(/root\.streamDamaged = /g) || []).length === 3
+  && /onStreamArgsChanged: restartStream\(\)/.test(bar)
+  && /function restartStream\(\) \{\s*if \(!stateStream\.running\) \{\s*retryStream\.stop\(\)\s*root\.startStream\(\)/.test(bar),
+  "the stream's own 65 is latched: set on it, lifted only by a repair or a new source, and every restart goes through the withheld start");
 check(/var why = Agent\.exitStatus\(code, root\.source\)[\s\S]{0,260}if \(why === "damaged" \|\| root\.streamWithheld\(\)\) return\s*root\.failures \+= 1/.test(bar),
   "bin/agent's 65 on the stream: said, and not retried");
 const card = code("AgentCard.qml");

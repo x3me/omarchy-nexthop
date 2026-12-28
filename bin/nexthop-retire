@@ -181,13 +181,43 @@ done
 # with it). A relative XDG_STATE_HOME, which 0.2 read from its own folder,
 # cannot be told from here: unknown. Anything but a plain file where the
 # lock goes (a link, a folder, a FIFO, which an open would wait on) is
-# unknown too, as is a try that cannot be made or does not answer.
+# unknown too, as is a try that cannot be made or does not answer, and so
+# is a try that cannot be bounded: with no `timeout` (coreutils, beside the
+# sha256sum the install needs), none is made.
 base=${XDG_STATE_HOME:-}
 case $base in
   /*) ;;
   '') base=${HOME:-/nonexistent}/.local/state ;;
   *) base="" ;;
 esac
+# absent <file>: true only when the file is proven not there. A test that
+# says "not there" also says so when a folder above it may not be searched
+# (EACCES), so every folder from / down is checked to be one this user may
+# search, and the first part missing must be missing from one of those:
+# then the lookup could only have failed for want of it. Links above the
+# lock are followed, as 0.2 followed them; a dangling one, or a file where
+# a folder goes, is not proof of anything.
+absent() {
+  case $1 in /*) ;; *) return 1 ;; esac
+  cur=""
+  rest=${1#/}
+  while [ -n "$rest" ]; do
+    case $rest in
+      */*) c=${rest%%/*}; rest=${rest#*/} ;;
+      *) c=$rest; rest="" ;;
+    esac
+    [ -n "$c" ] || continue
+    [ -d "${cur:-/}" ] && [ -x "${cur:-/}" ] || return 1
+    next=$cur/$c
+    if [ -L "$next" ] || [ -e "$next" ]; then
+      [ -n "$rest" ] || return 1
+      cur=$next
+      continue
+    fi
+    return 0
+  done
+  return 1
+}
 # held_by <file>: `held <pid>` when the table names a flock holder, else
 # `unknown`.
 held_by() {
@@ -200,17 +230,15 @@ held_by() {
 }
 lock=unknown
 f=$base/nexthop/nexthopd.lock
-if [ -z "$base" ] || [ -L "$f" ]; then
+if [ -z "$base" ]; then
   lock=unknown
-elif [ ! -e "$f" ]; then
+elif absent "$f"; then
   lock=free
-elif [ -f "$f" ] && command -v flock >/dev/null 2>&1; then
+elif [ ! -L "$f" ] && [ -f "$f" ] && command -v flock >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
   # 75 is flock's answer for a lock held; anything else that is not 0 is
   # a try that failed. Bounded: a file swapped for a FIFO cannot hold this.
-  t=""
-  command -v timeout >/dev/null 2>&1 && t="timeout 5"
   # shellcheck disable=SC2016
-  $t sh -c 'exec 9<"$1" || exit 70; exec flock -n -s -E 75 9' sh "$f" 2>/dev/null
+  timeout 5 sh -c 'exec 9<"$1" || exit 70; exec flock -n -s -E 75 9' sh "$f" 2>/dev/null
   case $? in
     0)
       # Free to flock. A lock of another kind on it, or a holder that took
