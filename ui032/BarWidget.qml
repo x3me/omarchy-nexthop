@@ -14,7 +14,7 @@ BarWidget {
   moduleName: "io.github.x3me.nexthop"
 
   // The plugin's own folder, one up from this one: the QML and JavaScript
-  // live in a folder named for the release that last changed them (ui031/),
+  // live in a folder named for the release that last changed them (ui032/ since 0.3.2),
   // because the shell reuses a component it has already compiled at the
   // same URL, so an update that kept the names went on running the old code
   // until the shell restarted. bin/, the manifest and every path a script

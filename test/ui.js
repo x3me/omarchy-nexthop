@@ -1,5 +1,5 @@
 // Where the plugin's QML and JavaScript are: the one folder both of the
-// manifest's entry points name (ui031/ since 0.3.1). The shell reuses a
+// manifest's entry points name (ui031/ in 0.3.1, ui032/ since 0.3.2). The shell reuses a
 // component it has compiled at the same URL, so a release that changes the
 // UI moves it to a fresh folder; every test reads its sources from here,
 // so the tests move with it and none of them can pass by scanning a folder

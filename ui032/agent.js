@@ -18,12 +18,12 @@
 // drop the QML context), so test/agent.js runs it in node against the
 // contract's own fixtures.
 
-// The release this folder of QML and JavaScript is from (ui031/). The shell
+// The release this folder of QML and JavaScript is from (ui032/). The shell
 // reuses a component it has compiled at the same URL, so a release that
 // changes the UI moves it to a folder of its own; the session and the panel
 // each name this once in the shell's log when they start, so which code runs
 // is read there rather than guessed.
-var UI_RELEASE = "0.3.1";
+var UI_RELEASE = "0.3.2";
 function uiTag() { return "ui " + UI_RELEASE; }
 
 // The contract's major version this plugin reads. Within it, keys are only
