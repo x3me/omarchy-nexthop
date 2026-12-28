@@ -471,29 +471,67 @@ for (const from of [1, 2]) {
 }
 
 // ---- the bytes, not the name --------------------------------------------------------------------------
-// The installed file is checked against the digest its own folder names:
-// status says so, bin/agent will not run it, and a press fetches it again.
-// A build that is not the pin is never refused for that.
+// The installed file is checked against the digest its own folder names,
+// before any call executes it, a read as much as `run`: status says so,
+// bin/agent never runs a file that fails (65), and a press fetches it
+// again, after which every call runs as before. Hashed at every `run` and
+// otherwise once (a stamp holds the file's identity and times); never
+// refused for not being the pin. A stand-in sha256sum first on PATH counts
+// the hashes.
 {
   const h = home();
   run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  const hashBin = path.join(root, "hash-bin-" + n);
+  fs.mkdirSync(hashBin);
+  fs.writeFileSync(path.join(hashBin, "sha256sum"), "#!" + REAL.sh + "\n"
+    + 'echo x >> "$HASH_LOG"\nexec ' + REAL.sha256sum + ' "$@"\n', { mode: 0o755 });
+  const hashLog = path.join(h, "hashes");
+  const mark = path.join(h, "mark");
+  const hashes = () => (fs.existsSync(hashLog) ? fs.readFileSync(hashLog, "utf8").split("\n").filter(Boolean).length : 0);
   const ag = (args) => spawnSync(REAL.sh, [AGENT, "engine"].concat(args),
-    { env: { PATH: tools, HOME: h, ENGINE_MARK: path.join(h, "mark") }, encoding: "utf8" });
-  let r = ag(["run", "--headless"]);
-  check(r.status === 0 && fs.existsSync(path.join(h, "mark")), "intact: a build that is not the pin still runs",
-    r.status + " " + r.stderr);
+    { env: { PATH: hashBin + ":" + tools, HOME: h, ENGINE_MARK: mark, HASH_LOG: hashLog }, encoding: "utf8" });
+  const ran = () => (fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
+  let r = ag(["stream", "--v", "1", "live"]);
+  check(r.status === 0 && /ran stream/.test(ran()) && hashes() === 1, "intact: the first read is checked once, then runs",
+    r.status + " " + r.stderr + " hashes " + hashes());
+  ag(["query"]); ag(["events"]);
+  check(hashes() === 1 && /ran query/.test(ran()) && /ran events/.test(ran()), "intact: later reads are not hashed again", "hashes " + hashes());
+  r = ag(["run", "--headless"]);
+  check(r.status === 0 && /ran run --headless/.test(ran()) && hashes() === 2,
+    "intact: `run` is hashed at every start; a build that is not the pin still runs", r.status + " " + r.stderr);
   r = ag(["run", "ppid"]);
   check(r.status === 0 && Number(r.stdout.trim()) === process.pid,
     "intact: checked, then exec'd: the engine's parent is still bin/agent's caller", r.stdout + r.stderr);
   const f = path.join(eroot(h), target("0.1.97", older.sum));
-  fs.appendFileSync(f, "# changed\n");
-  fs.rmSync(path.join(h, "mark"), { force: true });
-  r = ag(["run", "--headless"]);
-  check(r.status === 65 && !fs.existsSync(path.join(h, "mark")) && /not the build its folder names/.test(r.stderr),
-    "changed bytes: run refused with 65, never started", r.status + " " + r.stderr);
-  check(ag(["--version"]).status === 0, "changed bytes: a read is not hashed (only run is)");
+  // Changed in place, same size, its modification time put back: only the
+  // change time tells, and it does.
+  const was = fs.statSync(f, { bigint: true });
+  const ref = path.join(h, "times-ref");
+  fs.writeFileSync(ref, "");
+  spawnSync(REAL.touch, ["-r", f, ref]);
+  const bytes = fs.readFileSync(f);
+  const at = bytes.indexOf("ran ");
+  const fd = fs.openSync(f, "r+");
+  fs.writeSync(fd, Buffer.from("RAN "), 0, 4, at);
+  fs.closeSync(fd);
+  spawnSync(REAL.touch, ["-r", ref, f]);
+  const now = fs.statSync(f, { bigint: true });
+  check(now.size === was.size && now.mtimeNs === was.mtimeNs && now.ino === was.ino,
+    "changed bytes: same file, size and mtime to the nanosecond");
+  fs.rmSync(mark, { force: true });
+  for (const args of [["stream", "--v", "1", "live"], ["--version"], ["query"], ["settings", "set", "x", "1"], ["run", "--headless"]]) {
+    r = ag(args);
+    check(r.status === 65 && /not the build its folder names/.test(r.stderr) && r.stdout === "",
+      `changed bytes (time put back): ${args[0]} refused with 65`, r.status + " " + r.stdout + r.stderr);
+  }
+  check(ran() === "", "changed bytes: the file was never executed, by a read or by run", ran());
   const st = run(local, { home: h, args: ["status"] });
   check(st.out.includes("installed-intact no"), "changed bytes: status says so", describe(st));
+  // The press: fetched again in place; every call runs again.
+  const fix = run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  r = ag(["stream", "--v", "1", "live"]);
+  check(fix.code === 0 && r.status === 0 && /ran stream/.test(ran()), "repaired: the stream runs again",
+    describe(fix) + " / " + r.status + " " + r.stderr);
   // A folder with no digest in its name: nothing to check against.
   const mine = path.join(eroot(h), "versions", "mine");
   fs.mkdirSync(mine);
@@ -501,7 +539,7 @@ for (const from of [1, 2]) {
   fs.chmodSync(path.join(mine, "nexthop-engine"), 0o755);
   fs.unlinkSync(path.join(eroot(h), "current"));
   fs.symlinkSync("versions/mine/nexthop-engine", path.join(eroot(h), "current"));
-  check(ag(["run", "--headless"]).status === 65, "no digest in the folder's name: run refused");
+  check(ag(["run", "--headless"]).status === 65 && ag(["stream"]).status === 65, "no digest in the folder's name: no call runs");
 }
 
 // ---- a download that is not the engine ------------------------------------------------------
@@ -598,8 +636,9 @@ for (const [rc, code, word] of [
   check(verify > 0 && exec > verify && place > exec && sw > place,
     "text: checked, then asked its version, then put in place, then made current",
     `verify ${verify}, version ${exec}, place ${place}, switch ${sw}`);
+  const agentText = fs.readFileSync(AGENT, "utf8");
   check(/HOME\/\.local\/share\/nexthop-engine\b/.test(code)
-    && /HOME:-\/nonexistent\}\/\.local\/share\/nexthop-engine\/current/.test(fs.readFileSync(AGENT, "utf8")),
+    && /root=\$\{HOME:-\/nonexistent\}\/\.local\/share\/nexthop-engine\n\s*b=\$root\/current\n/.test(agentText),
     "text: bin/agent and install-engine name the same place");
 }
 

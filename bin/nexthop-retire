@@ -28,8 +28,16 @@
 # ($XDG_STATE_HOME/nexthop, else ~/.local/state/nexthop), which every
 # nexthopd of this user takes, whichever checkout it runs from, and holds
 # while it writes the history beside it. A nexthopd left alone above (from
-# another folder) may hold it; so may one that could not be named. Read
-# from the kernel's table of locks by bin/lock-held, never taken.
+# another folder) may hold it; so may one that could not be named. 0.2
+# takes it with flock(2) (`fcntl.flock(fd, LOCK_EX | LOCK_NB)` on a file it
+# opens O_NOFOLLOW), so it is asked the one way that meets that lock: a
+# shared, non-blocking flock of our own on the existing file, opened
+# read-only by redirection, so nothing is ever created. Only a try that
+# succeeds is `free`; no file at all is `free` too (0.2 makes it before it
+# locks it). The kernel's table (bin/lock-held) is read only to name the
+# holder: a listing can miss a lock that is held, so it never says free.
+# Holding the shared lock for that moment would make a nexthopd starting
+# in it give up quietly, which is what retiring it wants anyway.
 #
 # Prints one line per fact (agent.js `retireFacts` reads them):
 #   stopped <pid> | still <pid> | elsewhere <pid> | unit-stopped | unit-off
@@ -171,22 +179,50 @@ done
 # ---- 0.2's own lock -----------------------------------------------------------
 # Asked last, once every nexthopd of ours has exited (a process's locks go
 # with it). A relative XDG_STATE_HOME, which 0.2 read from its own folder,
-# cannot be told from here: unknown.
+# cannot be told from here: unknown. Anything but a plain file where the
+# lock goes (a link, a folder, a FIFO, which an open would wait on) is
+# unknown too, as is a try that cannot be made or does not answer.
 base=${XDG_STATE_HOME:-}
 case $base in
   /*) ;;
   '') base=${HOME:-/nonexistent}/.local/state ;;
   *) base="" ;;
 esac
+# held_by <file>: `held <pid>` when the table names a flock holder, else
+# `unknown`.
+held_by() {
+  h=$(sh "$bin/lock-held" "$1" 2>/dev/null) || h=""
+  case $h in
+    "held "[0-9]*) case ${h#held } in *[!0-9]*) h=unknown ;; esac ;;
+    *) h=unknown ;;
+  esac
+  printf '%s' "$h"
+}
 lock=unknown
-if [ -n "$base" ]; then
-  lock=$(sh "$bin/lock-held" "$base/nexthop/nexthopd.lock" 2>/dev/null) || lock=unknown
+f=$base/nexthop/nexthopd.lock
+if [ -z "$base" ] || [ -L "$f" ]; then
+  lock=unknown
+elif [ ! -e "$f" ]; then
+  lock=free
+elif [ -f "$f" ] && command -v flock >/dev/null 2>&1; then
+  # 75 is flock's answer for a lock held; anything else that is not 0 is
+  # a try that failed. Bounded: a file swapped for a FIFO cannot hold this.
+  t=""
+  command -v timeout >/dev/null 2>&1 && t="timeout 5"
+  # shellcheck disable=SC2016
+  $t sh -c 'exec 9<"$1" || exit 70; exec flock -n -s -E 75 9' sh "$f" 2>/dev/null
+  case $? in
+    0)
+      # Free to flock. A lock of another kind on it, or a holder that took
+      # it just now, is still not free.
+      case $(sh "$bin/lock-held" "$f" 2>/dev/null) in
+        free) lock=free ;;
+        *) lock=$(held_by "$f") ;;
+      esac ;;
+    75) lock=$(held_by "$f") ;;
+    *) lock=unknown ;;
+  esac
 fi
-case $lock in
-  free | unknown) ;;
-  "held "[0-9]*) case ${lock#held } in *[!0-9]*) lock=unknown ;; esac ;;
-  *) lock=unknown ;;
-esac
 echo "old-lock $lock"
 [ "$lock" = free ] || left=1
 

@@ -12,38 +12,61 @@
 # reply always comes from the program the panel believes it is reading;
 # nothing here falls back from one to the other. Nothing is downloaded or
 # installed here: with no such program, exit 127 (the shell's own "command
-# not found") and the panel says what to do. An unknown source is 64.
+# not found") and the panel says what to do. An unknown source is 64, an
+# engine that is not its own build 65.
 #
 # Fixed argv: every caller passes its arguments as arguments, never as a
 # script, so nothing a caller holds is ever parsed by a shell.
 #
-# The engine's `run`, the one that measures, starts only when its file's
-# bytes are the build its folder is named by
-# (`versions/<version>-<sha256>/nexthop-engine`): one that is not (a disk
-# error, a copy cut short, a file changed by hand) is refused with exit 65,
-# and the panel offers to install it again. Never because it is not the
-# build this plugin pins: that is an update, offered. Reads, which start
-# and end all day, are not hashed each time.
+# Every call of the engine, a read as much as `run`, runs only a build
+# whose bytes are the one its folder is named by
+# (`versions/<version>-<sha256>/nexthop-engine`); one that is not (a disk
+# error, a copy cut short, a file changed by hand) is never executed: exit
+# 65, and the panel offers to install it again. Never refused for not being
+# the build this plugin pins: that is an update, offered. Hashed (~20 ms)
+# at every `run`, the start that measures, and otherwise once: a stamp
+# beside the file (`.verified`) keeps the digest with the file's device,
+# inode, size, modification and change times, and a read whose file still
+# has all of them is not hashed again. Any write to the file, a rename
+# over it, or a touch back to its old time changes the change time, so it
+# is hashed, and refused, before it runs again. The stamp is the only thing
+# written here, in the version's own folder.
 
 source=${1:-}
 [ $# -gt 0 ] && shift
+# refuse: the engine at $1 is not the build its folder names.
+refuse() {
+  echo "nexthop: the engine at $1 is not the build its folder names; not started" >&2
+  exit 65
+}
 case $source in
   engine)
-    b=${HOME:-/nonexistent}/.local/share/nexthop-engine/current
+    root=${HOME:-/nonexistent}/.local/share/nexthop-engine
+    b=$root/current
     [ -f "$b" ] && [ -x "$b" ] || exit 127
-    if [ "${1:-}" = run ]; then
-      to=$(readlink "$b" 2>/dev/null) || to=""
-      d=${to%/nexthop-engine}
-      d=${d##*/}
-      want=${d##*-}
-      got=$(sha256sum < "$b" 2>/dev/null) || got=""
-      case $want in *[!0-9a-f]* | '') want="" ;; esac
-      if [ "$d" = "$want" ] || [ "${#want}" -ne 64 ] || [ "${got%% *}" != "$want" ]; then
-        echo "nexthop: the engine at $to is not the build its folder names; not started" >&2
-        exit 65
+    to=$(readlink "$b" 2>/dev/null) || to=""
+    case $to in /*) file=$to ;; '') file="" ;; *) file=$root/$to ;; esac
+    d=${to%/nexthop-engine}
+    d=${d##*/}
+    want=${d##*-}
+    case $want in *[!0-9a-f]*) want="" ;; esac
+    [ -n "$file" ] && [ "$d" != "$want" ] && [ "${#want}" -eq 64 ] || refuse "$b"
+    key=$(stat -L -c '%d:%i:%s:%y:%z' "$file" 2>/dev/null) || refuse "$file"
+    stamp=${file%/*}/.verified
+    if [ "${1:-}" = run ] || [ "$(head -c 512 "$stamp" 2>/dev/null)" != "$want $key" ]; then
+      got=$(sha256sum < "$file" 2>/dev/null) || got=""
+      if [ "${got%% *}" != "$want" ]; then
+        rm -f "$stamp" 2>/dev/null
+        refuse "$file"
       fi
+      # Written whole or not at all; a folder that cannot take it only
+      # means the next call hashes again.
+      t=$stamp.$$
+      if printf '%s\n' "$want $key" > "$t" 2>/dev/null; then mv -f "$t" "$stamp" 2>/dev/null || rm -f "$t"; fi
     fi
-    exec "$b" "$@"
+    # The file checked, not the link: a switch of current in between
+    # cannot put another build in its place.
+    exec "$file" "$@"
     ;;
   hopsense)
     found=$(command -v hopsense-agent 2>/dev/null) || found=""

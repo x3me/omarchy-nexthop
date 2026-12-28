@@ -118,10 +118,12 @@ What the plugin puts on your computer, and everything it does with it.
   64 MB, into a private folder, checked against the pinned digest before
   it is used for anything, then started once to say its version. A file
   that does not match is deleted and nothing changes. No pipe into a
-  shell, no root, no package manager. Each time it is started to
-  measure, its file is checked again against the digest its folder is
-  named by; one that does not match (a disk error, a file changed) is not
-  run, and the panel offers *Install engine again*.
+  shell, no root, no package manager. Its file is checked again against
+  the digest its folder is named by each time it is started to measure,
+  and before anything else runs it (the panel's readings too, hashed
+  once and then known by the file's identity and times); one that does
+  not match (a disk error, a file changed) is never run, for anything,
+  and the panel offers *Install engine again*.
 - **Where it goes.** `~/.local/share/nexthop-engine/`:
   `versions/<version>-<sha256>/nexthop-engine`, with `current` (the one
   that runs) and `previous` (the one before, kept). Its history and
@@ -179,7 +181,8 @@ The first time the new plugin runs:
   its folder, never by name. The unit file stays where you put it; delete
   `~/.config/systemd/user/nexthopd.service` if you like. A `nexthopd` you
   run from a checkout of your own is left alone; while it holds 0.2's lock
-  (one for your account, whichever folder it runs from), the new engine
+  (one for your account, whichever folder it runs from; asked by trying
+  that lock, never only from the kernel's list of locks), the new engine
   does not start and no removal of 0.2's history is offered, and the panel
   says so. Stop it, and the engine starts within a minute.
 - **History starts fresh, and the old one is left alone.** The new engine
@@ -327,11 +330,11 @@ Seven scripts in `bin/`, each plain POSIX sh:
 
 | script | what it does |
 |---|---|
-| `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead; the engine's `run` only when its file is the build its folder names (else 65) |
+| `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead; the engine only when its file is the build its folder names (else 65, nothing run), hashed at each `run` and otherwise once |
 | `bin/install-engine` | on a press of *Install Nexthop's engine* or *Update engine* only: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed, and whether the installed file is intact |
-| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, waits until it has exited, then reads 0.2's own lock (exit 1 if one would not stop, or the lock is still held: no engine starts until neither is so); run at every shell start, and finds nothing once done |
+| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, waits until it has exited, then tries 0.2's own lock with a shared, non-blocking flock (exit 1 if one would not stop, or the lock is still held or cannot be tried: no engine starts until neither is so); run at every shell start, and finds nothing once done |
 | `bin/hopsense-running` | says whether HopSense's agent holds its own lock (through `bin/lock-held`) |
-| `bin/lock-held` | says whether a lock file is held, and by which pid, from the kernel's table of locks, taking nothing, creating nothing, following no link |
+| `bin/lock-held` | names the pid holding a lock file, from the kernel's table of locks, taking nothing, creating nothing, following no link (a listing can miss a lock, so its `free` is never taken as proof where it matters) |
 | `bin/engine-orphans` | after the engine found its own lock held: names the holder, and stops one a killed shell left behind, by identity |
 | `bin/nexthop-update-check` | asks the repository you installed from whether a newer Nexthop exists (`git ls-remote`, read-only); once a day |
 

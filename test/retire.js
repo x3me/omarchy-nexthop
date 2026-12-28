@@ -97,12 +97,24 @@ function unitShow({ load = "loaded", active = "active", enabled = "enabled",
     + `start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n`;
 }
 
-function run(show, state, home) {
+// A stand-in `head` for one run: the kernel's table read as empty, or as a
+// read that fails, while every other read is the real one. The lock itself
+// is untouched: what a listing that misses a row looks like.
+const headBin = path.join(base, "head-bin");
+fs.mkdirSync(headBin);
+const realHead = spawnSync("sh", ["-c", "command -v head"], { encoding: "utf8" }).stdout.trim();
+fs.writeFileSync(path.join(headBin, "head"), "#!/bin/sh\nlast=\"\"; for a in \"$@\"; do last=$a; done\n"
+  + "if [ \"$last\" = /proc/locks ]; then case ${LOCKS_LISTING:-} in empty) exit 0 ;; fail) exit 1 ;; esac; fi\n"
+  + "exec " + realHead + " \"$@\"\n", { mode: 0o755 });
+
+function run(show, state, home, listing) {
   fs.writeFileSync(log, "");
   const r = spawnSync("sh", [SCRIPT, ours], {
     encoding: "utf8",
+    timeout: 30000,
     env: Object.assign({}, process.env, {
-      PATH: fakeBin + ":" + process.env.PATH,
+      PATH: (listing ? headBin + ":" : "") + fakeBin + ":" + process.env.PATH,
+      LOCKS_LISTING: listing || "",
       SYSTEMCTL_LOG: log,
       UNIT_SHOW: show,
       XDG_STATE_HOME: state === undefined ? stateHome : state,
@@ -118,6 +130,22 @@ function equal(actual, expected, label) {
   if (got !== want) throw new Error(label + ":\n  got  " + got + "\n  want " + want);
 }
 const alive = (c) => c.exitCode === null && c.signalCode === null;
+
+// What the session makes of a run: sessionlogic.js fed the script's exit
+// and facts, as Session.qml does. Confirmed (retire "ok") is what lets the
+// engine start and the panel offer 0.2's removal (Panel.qml's
+// switchNoteDue reads it; test/session.js holds that wiring).
+const load = (f, names) => new Function(fs.readFileSync(path.join(REPO, f), "utf8")
+  + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
+const L = load("sessionlogic.js", ["initialState", "onStart", "onRetired", "onProbe"]);
+const A = load("agent.js", ["retireFacts"]);
+function sessionAfter(r) {
+  const s = L.initialState(true);
+  L.onStart(s);
+  L.onRetired(s, r.code, A.retireFacts(r.out.join("\n")), 0);
+  const p = L.onProbe(s, "free", 0);
+  return { retired: s.retire === "ok", started: p.some((a) => a.do === "start") };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -223,11 +251,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     equal(r.out.includes("elsewhere " + holder.pid) && r.out.includes("old-lock held " + holder.pid), true,
           "named elsewhere, and as the lock's holder: " + JSON.stringify(r.out));
     equal(alive(holder), true, "the holder is left alone");
+    equal(sessionAfter(r), { retired: false, started: false }, "held, named: no start, no removal offered");
+    // The table misses the row (as a listing read while other locks are
+    // let go does), or cannot be read: the lock itself still refuses a
+    // try, so it is never free; the holder cannot be named.
+    for (const listing of ["empty", "fail"]) {
+      r = run("", undefined, undefined, listing);
+      equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"],
+            `held, the table ${listing === "empty" ? "listing nothing" : "failing"}: unknown, never free`);
+      equal(sessionAfter(r), { retired: false, started: false },
+            `held, the table ${listing}: no start, no removal offered`);
+    }
     holder.kill("SIGUSR1");
     await sleep(400);
     r = run("");
     equal([r.code, r.out[r.out.length - 1]], [0, "old-lock free"], "the lock let go: confirmed");
     equal(r.out.includes("elsewhere " + holder.pid) && alive(holder), true, "the holder still named, still running");
+    equal(sessionAfter(r), { retired: true, started: true }, "let go: the engine starts");
+    for (const listing of ["empty", "fail"]) {
+      r = run("", undefined, undefined, listing);
+      equal([r.code, r.out[r.out.length - 1]], [0, "old-lock free"], `let go, the table ${listing}: the try says free`);
+      equal(sessionAfter(r), { retired: true, started: true }, `let go, the table ${listing}: the engine starts`);
+    }
+    equal(fs.existsSync(oldLock), true, "the lock file is left where it was");
+    const noLockState = path.join(base, "no-lock-state");
+    fs.mkdirSync(path.join(noLockState, "nexthop"), { recursive: true });
+    fs.writeFileSync(path.join(noLockState, "nexthop", "history.db"), "");
+    r = run("", noLockState);
+    equal([r.code, r.out[r.out.length - 1], fs.readdirSync(path.join(noLockState, "nexthop"))], [0, "old-lock free", ["history.db"]],
+          "0.2's folder with no lock file: free, and nothing created");
     // A lock of another kind on it, a link where it goes, and a state
     // folder that cannot be told from here.
     const posix = spawn(py, ["-c", "import fcntl, os, time\n"
@@ -243,7 +295,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     fs.mkdirSync(path.join(linked, "nexthop"), { recursive: true });
     fs.symlinkSync(oldLock, path.join(linked, "nexthop", "nexthopd.lock"));
     r = run("", linked);
-    equal([r.code, r.out[r.out.length - 1]], [0, "old-lock free"], "a link where the lock goes (0.2 never opens one): free");
+    equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"], "a link where the lock goes: not tried through, unknown");
+    const closed = path.join(base, "closed-state");
+    fs.mkdirSync(path.join(closed, "nexthop"), { recursive: true });
+    fs.writeFileSync(path.join(closed, "nexthop", "nexthopd.lock"), "");
+    fs.chmodSync(path.join(closed, "nexthop", "nexthopd.lock"), 0);
+    if (!asRoot) {
+      r = run("", closed);
+      equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"], "a lock file it cannot open: the try fails, unknown");
+    }
+    const fifoState = path.join(base, "fifo-state");
+    fs.mkdirSync(path.join(fifoState, "nexthop"), { recursive: true });
+    spawnSync("mkfifo", [path.join(fifoState, "nexthop", "nexthopd.lock")]);
+    const t0 = Date.now();
+    r = run("", fifoState);
+    equal([r.code, r.out[r.out.length - 1], Date.now() - t0 < 4000], [1, "old-lock unknown", true],
+          "a FIFO where the lock goes: never opened, unknown");
     r = run("", "relative/state");
     equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"], "a relative XDG_STATE_HOME: unknown");
     const home = path.join(base, "home");

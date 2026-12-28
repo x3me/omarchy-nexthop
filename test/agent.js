@@ -89,6 +89,9 @@ equal(A.exitStatus(127), "missing", "bin/agent found no agent");
 equal(A.exitStatus(2), "update-agent", "no `stream`: 0.1.94 and earlier");
 equal(A.exitStatus(3), "update-plugin", "the agent no longer serves version 1");
 equal(A.exitStatus(0), "", "a stream that ended");
+equal([A.exitStatus(65, "engine"), A.exitStatus(65, "hopsense"), A.exitStatus(65)], ["damaged", "", ""],
+      "bin/agent's 65: the engine's file is not its own build (HopSense's codes are its own)");
+equal(A.waitingWords("damaged", "engine", "").head, "INSTALL THE ENGINE AGAIN", "a stream refused as damaged, before the run says so");
 equal(A.exitStatus(143), "", "one stopped by its reader");
 
 equal(A.isStale(live, now), false, "a second old");

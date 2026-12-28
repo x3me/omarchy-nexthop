@@ -134,8 +134,25 @@ BarWidget {
     onExited: function (code, status) { root.streamExited(code) }
   }
 
+  // The engine's file failed its digest (the Service's run had 65): no
+  // call executes it, so the stream is not started, or started again,
+  // until an install puts it right (the press restarts the engine, then
+  // the stream). bin/agent refuses it too (65), whoever asks.
+  function streamWithheld() {
+    return root.source === "engine" && !!root.session && root.session.engineState === "damaged"
+  }
+  onEngineStateChanged: {
+    if (!root.streamWithheld()) return
+    retryStream.stop()
+    root.agentStatus = "damaged"
+    root.live = null
+    root.recent = null
+    root.appsData = null
+    if (stateStream.running) { root.restarting = false; stateStream.running = false }
+  }
   function startStream() {
     if (root.source === "") return
+    if (root.streamWithheld()) { root.agentStatus = "damaged"; return }
     root.streamGen = root.readGen
     stateStream.running = true
   }
@@ -167,13 +184,15 @@ BarWidget {
     // No agent, one too old for `stream`, or one that no longer serves
     // this plugin's contract: the exit says which. Anything else (an agent
     // updated under the stream, a crash) is a reader to bring back.
-    var why = Agent.exitStatus(code)
+    var why = Agent.exitStatus(code, root.source)
     if (why !== "") {
       root.agentStatus = why
       root.live = null
       root.recent = null
       root.appsData = null
     }
+    // Not its own build: not tried again until it is installed again.
+    if (why === "damaged" || root.streamWithheld()) return
     root.failures += 1
     retryStream.interval = Math.min(60000, 2000 * Math.pow(2, Math.min(5, root.failures - 1)))
     retryStream.restart()

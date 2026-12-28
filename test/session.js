@@ -298,10 +298,20 @@ check(/onRunningChanged: \{\s*if \(!running\) return\s*var text = Agent\.clipboa
   "Copy report: asked again as wl-copy starts, and stopped before it reads a byte if the source changed");
 check(/onReadGenChanged: \{[^}]*root\.reportState = ""\s*root\.reportGen = -1/.test(panel),
   "a new source resets the copy's state, so a late answer says nothing");
+// A build that failed its digest is never executed by the widget either:
+// the stream is withheld while the Service says so, stopped when it comes
+// to say so, and never retried after bin/agent's 65.
+check(/function streamWithheld\(\) \{\s*return root\.source === "engine" && !!root\.session && root\.session\.engineState === "damaged"\s*\}/.test(bar)
+  && /function startStream\(\) \{\s*if \(root\.source === ""\) return\s*if \(root\.streamWithheld\(\)\) \{ root\.agentStatus = "damaged"; return \}/.test(bar),
+  "the stream is not started while the engine's file fails its digest");
+check(/onEngineStateChanged: \{\s*if \(!root\.streamWithheld\(\)\) return\s*retryStream\.stop\(\)[\s\S]{0,200}if \(stateStream\.running\) \{ root\.restarting = false; stateStream\.running = false \}/.test(bar),
+  "a stream already running is stopped, not restarted, when the engine is found damaged");
+check(/var why = Agent\.exitStatus\(code, root\.source\)[\s\S]{0,260}if \(why === "damaged" \|\| root\.streamWithheld\(\)\) return\s*root\.failures \+= 1/.test(bar),
+  "bin/agent's 65 on the stream: said, and not retried");
 const card = code("AgentCard.qml");
 check(/readonly property bool needsUpdate: source === "engine" && !yielded\s*&& \(engineBehind \|\| status === "update-agent" \|\| incompatible \|\| damaged\)/.test(card)
   && /readonly property bool incompatible: source === "engine" && engineState === "incompatible"/.test(card)
-  && /engineState === "damaged" \|\| Agent\.engineDamaged\(versions\)/.test(card),
+  && /engineState === "damaged" \|\| status === "damaged" \|\| Agent\.engineDamaged\(versions\)/.test(card),
   "an engine too old for its arguments, or not its own build, is offered the press (Update, Install again)");
 check(/return Agent\.oldEngineWords\(card\.host \? card\.host\.retireFacts : null\)/.test(card),
   "the card says why the engine waits for 0.2, by the retire helper's facts");

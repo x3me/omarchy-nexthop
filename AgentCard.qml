@@ -33,7 +33,7 @@ Column {
   // Its bytes fail the digest its folder is named by: bin/agent will not
   // run it (exit 65), and `install-engine status` says so before a start.
   readonly property bool damaged: source === "engine"
-    && (engineState === "damaged" || Agent.engineDamaged(versions))
+    && (engineState === "damaged" || status === "damaged" || Agent.engineDamaged(versions))
   readonly property bool incompatible: source === "engine" && engineState === "incompatible"
 
   // The engine's source, public: the agent HopSense publishes, built under

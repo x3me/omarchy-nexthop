@@ -15,6 +15,14 @@
 # not. The file is never created and never followed through a link: a
 # link, or no file, is `free` (neither program opens its lock through one).
 #
+# `free` is not proof: a listing of /proc/locks can miss a lock that is
+# held all along (one read while other locks are let go skipped 58 of 142
+# held flocks), and a listing that fails reads as an empty one. So a
+# caller that must know tries the lock itself: bin/nexthop-retire takes a
+# shared non-blocking flock of 0.2's lock and reads this only to name the
+# holder; for HopSense's lock, which this plugin must not take even for a
+# moment, the engine makes that try itself before it measures.
+#
 # A table line is `<n>: <kind> <mode> <access> <pid> <maj>:<min>:<inode> …`,
 # the device in hex. A FLOCK write lock matches by the inode and either
 # the device or, where the file system reports another device (btrfs), the

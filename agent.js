@@ -101,10 +101,14 @@ function versionAtLeast(have, want) {
 
 /**
  * What the stream process's exit says about the agent, or "" when it says
- * nothing (it was stopped, or the agent was updated under it).
+ * nothing (it was stopped, or the agent was updated under it). "damaged"
+ * is bin/agent's 65 for the engine: its file is not the build its folder
+ * names, so nothing ran, and nothing is to be tried until it is installed
+ * again.
  */
-function exitStatus(code) {
+function exitStatus(code, source) {
     if (code === EXIT_NO_AGENT) return "missing";
+    if (code === 65 && source === "engine") return "damaged";
     if (code === EXIT_TOO_OLD) return "update-agent";
     if (code === EXIT_NO_CONTRACT) return "update-plugin";
     return "";
@@ -679,7 +683,7 @@ function waitingWords(status, source, engineState) {
             return { head: "HOPSENSE IS MEASURING", tip: "Nexthop: HopSense is measuring; Nexthop's engine stepped aside" };
         if (engineState === "incompatible")
             return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine is older than this plugin" };
-        if (engineState === "damaged")
+        if (engineState === "damaged" || status === "damaged")
             return { head: "INSTALL THE ENGINE AGAIN", tip: "Nexthop: its engine does not match its checksum" };
         if (engineState === "parent-gone")
             return { head: "ENGINE NOT RUNNING", tip: "Nexthop: its engine did not start under this shell" };
