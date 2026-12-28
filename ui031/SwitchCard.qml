@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -96,30 +97,93 @@ Column {
     font.pixelSize: Style.font.bodySmall
   }
 
-  Line {
+  // The note in one line, the rest behind its (i): the history, and the
+  // plan only when this session's carry wrote it and every write succeeded
+  // (Panel's planCarried).
+  readonly property string switchTip: "Lighter on this computer: 0.60 % of a core where nexthopd "
+    + "took 4.36 %, measured side by side on one laptop.\n\n"
+    + "Nexthop 0.2's history stays on disk, untouched and not carried over: "
+    + card.panel.tildePath(card.panel.stateDir) + "."
+    + (card.engineLine !== "" ? "\n\n" + card.engineLine : "")
+  Item {
+    width: parent.width
     visible: card.switchNote
-    text: "Lighter on this computer: 0.60 % of a core where nexthopd took 4.36 %, "
-      + "measured side by side on one laptop."
+    height: visible ? switchText.implicitHeight : 0
+
+    Line {
+      id: switchText
+      width: parent.width - switchInfo.implicitWidth - Style.space(12)
+      text: (card.panel.source === "hopsense" ? "HopSense keeps its own history" : "History starts fresh")
+        + (card.panel.planCarried ? " · plan carried over" : "")
+    }
+    Text {
+      id: switchInfo
+      textFormat: Text.PlainText
+      anchors.right: parent.right
+      anchors.top: parent.top
+      text: "󰋽"   // nf-md-information_outline
+      color: switchInfoHover.hovered ? card.panel.fg : card.panel.dim
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      HoverHandler { id: switchInfoHover }
+      PanelToolTip {
+        visible: switchInfoHover.hovered
+        text: card.switchTip
+      }
+    }
   }
-  Line {
-    visible: card.switchNote
-    text: (card.panel.source === "hopsense" ? "HopSense keeps its own history. "
-           : "The new engine's history starts fresh. ")
-      + "Nexthop 0.2's stays on disk, untouched and not carried over. To remove it:"
+
+  // Removing 0.2's history: behind its own word, never run from here. The
+  // exact command, quoted where it needs to be, to copy and run in a
+  // terminal. Shown only with the note, which waits for nexthopd to be
+  // confirmed gone (Panel's switchNoteDue).
+  property bool removalShown: false
+  readonly property string removal: "rm -r " + Agent.shellWord(card.panel.stateDir)
+  property string copyState: ""   // "" | copied | failed
+  Action_ {
+    visible: card.switchNote && !card.removalShown
+    text: "Remove Nexthop 0.2's history…"
+    onPressed: card.removalShown = true
   }
-  Text {
-    visible: card.switchNote
-    textFormat: Text.PlainText
-    text: "rm -r " + Agent.shellWord(card.panel.stateDir)
-    color: card.panel.dim
-    font.family: card.panel.fontFamily
-    font.pixelSize: Style.font.bodySmall
+  Item {
+    width: parent.width
+    visible: card.switchNote && card.removalShown
+    height: visible ? Math.max(removalText.implicitHeight, copyIt.implicitHeight) : 0
+
+    Text {
+      id: removalText
+      textFormat: Text.PlainText
+      width: parent.width - copyIt.implicitWidth - Style.space(12)
+      wrapMode: Text.WrapAnywhere
+      text: card.removal
+      color: card.panel.dim
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Action_ {
+      id: copyIt
+      anchors.right: parent.right
+      anchors.top: parent.top
+      text: card.copyState === "copied" ? "Copied" : card.copyState === "failed" ? "Copy failed" : "󰆏 Copy"   // nf-md-content_copy
+      onPressed: {
+        if (copyCmd.running) return
+        copyCmd.text = card.removal
+        copyCmd.stdinEnabled = true
+        copyCmd.running = true
+      }
+    }
   }
-  Line {
-    visible: card.switchNote && card.engineLine !== ""
-    color: card.panel.dim
-    font.pixelSize: Style.font.caption
-    text: card.engineLine
+  Process {
+    id: copyCmd
+    property string text: ""
+    command: ["wl-copy"]
+    stdinEnabled: true
+    onRunningChanged: {
+      if (!running) return
+      copyCmd.write(copyCmd.text)
+      copyCmd.stdinEnabled = false
+    }
+    onExited: function (code, status) { card.copyState = code === 0 ? "copied" : "failed" }
   }
 
   // The modules line, with Turn off (to the switches) and the consent texts
@@ -134,8 +198,7 @@ Column {
       textFormat: Text.PlainText
       width: parent.width - turnOff.implicitWidth - info.implicitWidth - Style.space(24)
       wrapMode: Text.WordWrap
-      text: card.panel.modulesData && card.panel.modulesData.defaults
-        ? String(card.panel.modulesData.defaults.line || "") : ""
+      text: Agent.modulesLine(card.panel.modulesData)
       color: card.panel.fg
       font.family: card.panel.fontFamily
       font.pixelSize: Style.font.bodySmall
@@ -161,7 +224,7 @@ Column {
       anchors.right: parent.right
       anchors.top: parent.top
       text: "Turn off"
-      onPressed: card.panel.showTab("Setup")
+      onPressed: card.panel.showTab("Settings")
     }
   }
 

@@ -461,6 +461,7 @@ function bandCells(doc) {
 function waitWords(w) {
     var words = {
         "starting": "it is starting",
+        "settling": "the Wi-Fi to settle",
         "outage": "the outage to end",
         "sign-in": "this network's sign-in page",
         "paused": "measuring to be resumed",
@@ -468,6 +469,124 @@ function waitWords(w) {
         "no-network": "a network",
     };
     return words[w] || String(w || "");
+}
+
+// ---- the speed check, asked for on a press -----------------------------------------
+//
+// The ordinary check that feeds Speed, asked for through the agent's own
+// command: its MCP server on stdin and stdout (`mcp`, the `run_speed_check`
+// tool), the one way either source takes a request for a check from another
+// program. The agent leaves its own panel's request for itself and runs the
+// check when it can; the shell writes no file of the agent's. A client of
+// three lines: initialize, the initialized notification, the call; the
+// server answers the call once the check has ended or 45 s have passed, and
+// ends at the end of its input.
+var SPEED_ASK_ID = 2;
+function speedAskLines(release) {
+    return [
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+                         params: { protocolVersion: "2025-06-18", capabilities: {},
+                                   clientInfo: { name: "nexthop", version: String(release || "") } } }),
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        JSON.stringify({ jsonrpc: "2.0", id: SPEED_ASK_ID, method: "tools/call",
+                         params: { name: "run_speed_check", arguments: {} } })
+    ].join("\n") + "\n";
+}
+
+// What the client may read before it is not believed: the answers are a few
+// hundred bytes, and the server caps its own at a few thousand characters.
+var MAX_SPEED_ANSWER = 65536;
+var SPEED_RESULTS = ["measured", "failed", "not-run", "running", "waiting", "not-taken", "recent"];
+
+/** The call's answer from what the client read: { result, said }, result
+ *  one of SPEED_RESULTS or "error" (a protocol error or the tool's own
+ *  failure), said the agent's sentence or ""; null when nothing answered
+ *  the call (the client cut off, a line too long, junk). */
+function speedAnswer(text) {
+    if (typeof text !== "string" || text.length === 0 || text.length > MAX_SPEED_ANSWER) return null;
+    var lines = text.split("\n");
+    for (var i = 0; i < lines.length; i++) {
+        var m;
+        try { m = JSON.parse(lines[i]); } catch (e) { continue; }
+        if (!m || typeof m !== "object" || m.id !== SPEED_ASK_ID) continue;
+        if (m.error || !m.result || typeof m.result !== "object") return { result: "error", said: "" };
+        var c = isList(m.result.content) ? m.result.content[0] : null;
+        var t = c && c.type === "text" && typeof c.text === "string" ? c.text : "";
+        if (m.result.isError === true) return { result: "error", said: "" };
+        var o;
+        try { o = JSON.parse(t); } catch (e) { return { result: "error", said: "" }; }
+        if (!o || typeof o !== "object") return { result: "error", said: "" };
+        var r = SPEED_RESULTS.indexOf(o.result) >= 0 ? o.result : "error";
+        var said = typeof o.said === "string" ? o.said : "";
+        return { result: r, said: said.length > 400 ? "" : said };
+    }
+    return null;
+}
+
+/** What the panel says after a press, from its answer: the agent's own
+ *  sentence where it is written for a person (a check measured, failed, not
+ *  run, or one that had just run), the panel's where the agent's points an
+ *  assistant at its other tools; "" while the check is still under way,
+ *  which live.speed shows by itself. */
+function speedWords(a) {
+    if (!a) return "The speed check could not be asked for.";
+    var own = a.said && a.said.indexOf("`") < 0 ? a.said : "";
+    switch (a.result) {
+    case "measured":
+    case "recent": return own || "Checked.";
+    case "failed": return own || "The speed check failed.";
+    case "not-run": return own || "The speed check did not run.";
+    case "running":
+    case "waiting": return "";
+    case "not-taken": return "The request was not taken; it lapses by itself.";
+    default: return "The speed check could not be asked for.";
+    }
+}
+
+/** What a check under way is doing, from live.speed, or "": the button's
+ *  words while it runs or waits. */
+function speedProgress(sp) {
+    if (!sp || typeof sp !== "object") return "";
+    if (sp.running === true) {
+        var ph = { "starting": "Starting", "download": "Download", "upload": "Upload", "finishing": "Finishing" };
+        return ph[sp.phase] ? ph[sp.phase] + "\u2026" : "Checking\u2026";
+    }
+    if (sp.asked) return "Waiting\u2026";
+    return "";
+}
+
+/** The check's most, from the agent's own setting: "up to 44 MB", or "". */
+function speedCost(live) {
+    var n = live && live.settings ? live.settings.check_max_bytes : null;
+    if (typeof n !== "number" || !isFinite(n) || n <= 0) return "";
+    return "up to " + Math.max(1, Math.round(n / 1e6)) + " MB";
+}
+
+/** A press that may spend billed data: on a phone's hotspot, or wherever
+ *  the person allowed checks on metered links (which a reader cannot tell
+ *  apart from the line it is on). Such a press asks first. */
+function speedCosts(live) {
+    return tethered(live) || !!(live && live.settings && live.settings.metered_checks);
+}
+
+/** The modules this plugin turned on in its name, said once: "4 extra
+ *  measurements on", and that the peak test among them runs only when
+ *  pressed (on is not run); "" when none of them is on. Counted from the
+ *  document, never a sentence of the agent's ("as in Nexthop" meant nothing
+ *  on a first install). Only Nexthop's own: a module the person or a
+ *  service turned on is theirs to speak for. */
+function modulesLine(d) {
+    var list = d && isList(d.modules) ? d.modules : [];
+    var n = 0, peak = false;
+    for (var i = 0; i < list.length; i++) {
+        var m = list[i];
+        if (!m || m.by !== "nexthop" || m.state !== "on") continue;
+        n += 1;
+        if (m.name === "peak") peak = true;
+    }
+    if (n === 0) return "";
+    return n + (n === 1 ? " extra measurement on" : " extra measurements on")
+        + (peak ? " · the peak test only when you press" : "");
 }
 
 /** A unix time as HH:MM on this computer's clock. */
@@ -677,7 +796,11 @@ function engineBackoff(why, n) {
 }
 
 /** The header's state word and the bar's tooltip while there is no
- *  reading to show: {head, tip}, or null when there is one. */
+ *  reading to show: {head, tip, mark}, or null when there is one. `mark`
+ *  is what the bar shows beside its gauge when a step of the person's is
+ *  what is missing: "Set up" before the engine is installed, "!" where it
+ *  must be installed again or updated, or HopSense is gone; "" while it
+ *  only waits. Each such tip names the step. */
 function waitingWords(status, source, engineState) {
     if (source === "") return { head: "STARTING", tip: "Nexthop: starting" };
     if (source === "engine") {
@@ -690,14 +813,14 @@ function waitingWords(status, source, engineState) {
         if (engineState === "yielded")
             return { head: "HOPSENSE IS MEASURING", tip: "Nexthop: HopSense is measuring; Nexthop's engine stepped aside" };
         if (engineState === "incompatible")
-            return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine is older than this plugin" };
+            return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine is older than this plugin · click to update it", mark: "!" };
         if (engineState === "damaged" || status === "damaged")
-            return { head: "INSTALL THE ENGINE AGAIN", tip: "Nexthop: its engine does not match its checksum" };
+            return { head: "INSTALL THE ENGINE AGAIN", tip: "Nexthop: its engine does not match its checksum · click to install it again", mark: "!" };
         if (engineState === "parent-gone")
             return { head: "ENGINE NOT RUNNING", tip: "Nexthop: its engine did not start under this shell" };
-        if (status === "missing") return { head: "ENGINE NOT INSTALLED", tip: "Nexthop: its engine is not installed" };
-        if (status === "update-agent") return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine needs an update" };
-        if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update" };
+        if (status === "missing") return { head: "ENGINE NOT INSTALLED", tip: "Nexthop: nothing measures yet · click to install its engine", mark: "Set up" };
+        if (status === "update-agent") return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine needs an update · click to update it", mark: "!" };
+        if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update", mark: "!" };
         if (status === "not-running") {
             if (engineState === "waiting" || engineState === "restarting" || engineState === "running")
                 return { head: "ENGINE STARTING", tip: "Nexthop: its engine is starting" };
@@ -706,10 +829,10 @@ function waitingWords(status, source, engineState) {
         if (status === "") return { head: "WAITING FOR THE ENGINE", tip: "Nexthop: waiting for its engine" };
         return null;
     }
-    if (status === "missing") return { head: "HOPSENSE NOT INSTALLED", tip: "Nexthop: HopSense is not installed" };
-    if (status === "update-agent") return { head: "UPDATE HOPSENSE", tip: "Nexthop: HopSense needs an update" };
-    if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update" };
-    if (status === "not-running") return { head: "HOPSENSE NOT RUNNING", tip: "Nexthop: HopSense is not running" };
+    if (status === "missing") return { head: "HOPSENSE NOT INSTALLED", tip: "Nexthop: HopSense is not installed · click for Nexthop's own engine", mark: "!" };
+    if (status === "update-agent") return { head: "UPDATE HOPSENSE", tip: "Nexthop: HopSense needs an update", mark: "!" };
+    if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update", mark: "!" };
+    if (status === "not-running") return { head: "HOPSENSE NOT RUNNING", tip: "Nexthop: HopSense is not running · click for what to do", mark: "!" };
     if (status === "") return { head: "WAITING FOR HOPSENSE", tip: "Nexthop: waiting for HopSense" };
     return null;
 }

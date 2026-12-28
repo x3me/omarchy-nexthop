@@ -276,6 +276,7 @@ Column {
     rule: tab.panel.dim
   }
   Item {
+    id: weekLabels
     width: parent.width
     height: Style.space(12)
     visible: tab.weekShown
@@ -283,9 +284,11 @@ Column {
       model: tab.weekDays
       Caption {
         required property var modelData
-        // A day's name where its part of the week has room for it.
-        visible: modelData.part * parent.width > implicitWidth + Style.space(6)
-        x: modelData.mid * parent.width - implicitWidth / 2
+        // A day's name where its part of the week has room for it. The
+        // row's width by its id: a delegate's parent is null while the
+        // Repeater makes it, which threw a TypeError for every day.
+        visible: modelData.part * weekLabels.width > implicitWidth + Style.space(6)
+        x: modelData.mid * weekLabels.width - implicitWidth / 2
         text: modelData.name
         font.pixelSize: Style.fontPx(0.75)
       }

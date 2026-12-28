@@ -56,7 +56,7 @@ contacts is in [Its engine](#its-engine).
   your own IP is shown masked, so
   a screenshot of the panel is safe to post. The plugin's own contact with
   the outside world is asking, once a day, the repository you installed it
-  from whether a newer version exists (the Setup tab, the cog, turns that
+  from whether a newer version exists (the Settings tab, the cog, turns that
   off), and, only when you press *Install Nexthop's engine* or *Update
   engine*, one download from hopsense.net: the engine this plugin pins,
   asked for by its SHA-256. What the engine contacts is in
@@ -168,6 +168,10 @@ What the plugin puts on your computer, and everything it does with it.
 
 ## Coming from Nexthop 0.2
 
+**Still seeing WAITING FOR DAEMON?** Run `omarchy restart shell` or sign out
+and back in, then open Nexthop. (The update to 0.3.0 left the shell running
+0.2's panel until then; the update to 0.3.1 takes effect at once.)
+
 **Before you update:** after the update, nothing measures until you press
 *Install Nexthop's engine* once in the panel, and your history so far stays
 where it is, separate from the new engine's.
@@ -199,12 +203,17 @@ The first time the new plugin runs:
 - **Your settings move where they now apply.** Your plan speed, and the
   speed check's interval if 0.2's checks were on, are carried into the
   engine's own settings once, where it has none of its own, and from then
-  on live there (the Setup tab writes them). Checks on a phone's hotspot or
-  a metered link stay off until you turn them on in Setup: 0.2's choices
+  on live there (the Settings tab writes them). Checks on a phone's hotspot or
+  a metered link stay off until you turn them on in Settings: 0.2's choices
   are not taken as consent to them. A HopSense you already run keeps its
   own settings: no 0.2 settings are imported into it (Nexthop still turns
   its modules on there, in its own name, and hides HopSense's own icon, as
   below).
+- **Left behind, harmlessly:** 0.2's live readings in
+  `$XDG_RUNTIME_DIR/nexthop/` (memory only, gone at the next boot) and
+  Python's `nexthopd/__pycache__/` in the plugin's folder (files git
+  ignores; `rm -r ~/.config/omarchy/plugins/io.github.x3me.nexthop/nexthopd`
+  removes them).
 - **Access point names** now come from the engine's `access-points.csv`,
   the same format as Nexthop's inventory:
 
@@ -214,7 +223,7 @@ The first time the new plugin runs:
 
 **With HopSense.** If HopSense's own agent is running when your desktop
 starts, Nexthop reads HopSense instead, says so in the panel header and in
-Setup, and installs and runs nothing. It does not switch between the two on
+Settings, and installs and runs nothing. It does not switch between the two on
 its own: if HopSense stops or is removed, the panel offers *Use Nexthop's
 engine*; if HopSense starts while the engine runs, the engine finds it within
 a minute (sooner if a speed check was due) and stops itself, and the panel
@@ -229,7 +238,7 @@ element that never fills:
 
 - when it reads HopSense 0.1.96, the Events tab's strips of the last 24
   hours and the last 7 days (that agent keeps no index per minute or per
-  hour), and Setup's alerts;
+  hour), and Settings' alerts;
 - the bufferbloat grade from the peak test (the engine's peak test keeps
   no round trips; *While you were using it* on the Latency tab is its own
   load window);
@@ -239,7 +248,7 @@ element that never fills:
   median of each hour's minutes, faint where under half of them had one;
 - the settings for the internet anchor, the probe interval, the speed-test
   engine, how long history is kept, the throughput window and turning the
-  speed check off. Notifications are the engine's, switched in Setup.
+  speed check off. Notifications are the engine's, switched in Settings.
 
 ## Updating
 
@@ -268,17 +277,23 @@ omarchy plugin update io.github.x3me.nexthop
 - **Bar widget**: the index, the lag figure, or just the icon
   (`displayMode` on the widget's entry in `~/.config/omarchy/shell.json`).
   Colour is the verdict; during an outage it shows how long you've been
-  down. Click opens the panel, middle-click runs a peak test.
+  down. Click opens the panel, middle-click asks for a speed check (on a
+  phone's hotspot, or with checks allowed on metered links, it opens the
+  panel with the check's cost and waits for your press there).
 - **Panel tabs**: Overview (is it me or is it them), Latency (5 minutes to
   7 days, per-leg stats, the instruments, latency while in use), Speed (the
   speed checks and the last peak test), Wi-Fi (the local leg in detail,
   airtime, link events), Apps (who is using the connection), Events (what
-  happened, the index over the day and the week, Copy report), and a Setup
+  happened, the index over the day and the week, Copy report), and a Settings
   cog: whose history and settings these are, the measurements, the speed
   check and alerts, and the plugin's own update notice. Arrow keys or 1–6
   switch tabs.
+- **Speed check and peak test**: the Overview's *Speed check* runs the
+  ordinary check that feeds Speed, up to the engine's own figure (44 MB on
+  a desktop); the Speed tab's *Peak test* saturates the line, its cost
+  beside it (up to 400 MB down and 200 MB up a press). Never both at once.
 - **IPC**: `omarchy-shell io.github.x3me.nexthop toggle | speedTest |
-  showTab Latency`
+  showTab Latency` (`speedTest` is the speed check, as the middle click)
 - **Scripts**: the engine's own commands print the same documents the
   plugin reads: `~/.local/share/nexthop-engine/current stream live`,
   `query --window 24h`, `events`, `tests`.
@@ -323,8 +338,11 @@ only while the open panel draws a chart from it, and the programs (`apps`)
 only while the Apps tab is open, because each makes the engine do work for
 nobody once the panel is closed. History comes from short commands
 (`query`, `events`, `tests`), and every write is one of the engine's own
-commands (`modules on|off`, `settings set`, `peak`). The shell never opens
-a file of the engine's.
+commands (`modules on|off`, `settings set`, `peak`), and *Speed check* is
+asked of its own MCP server over a pipe (`mcp`, the `run_speed_check` tool,
+by a client the panel starts on your press and that ends with the answer),
+which leaves its own request for the engine. The shell never opens a file
+of the engine's.
 
 Seven scripts in `bin/`, each plain POSIX sh:
 
@@ -346,6 +364,10 @@ pgrep -af /nexthop-engine/                          # must print nothing before 
 rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine   # the engine and its history
 ```
 
+Its live readings, in `$XDG_RUNTIME_DIR/nexthop-engine/`, are in memory
+only and go at the next boot (or `rm -r "$XDG_RUNTIME_DIR/nexthop-engine"`
+once nothing prints above).
+
 Nexthop 0.2's history stays in `~/.local/state/nexthop/`; delete that folder
 if you want nothing left behind. HopSense, if you also run it, is its own:
 `hopsense-agent uninstall`.
@@ -356,6 +378,13 @@ if you want nothing left behind. HopSense, if you also run it, is its own:
 for t in test/*.js; do node "$t"; done     # mapping, contract, scripts, geometry
 omarchy plugin validate .
 ```
+
+The QML and JavaScript live in a folder named for the release that last
+changed them (`ui031/`), and both of the manifest's entry points name it:
+the shell reuses a component it has compiled at the same URL, so a release
+that changes the UI moves it to a fresh folder, or `omarchy plugin update`
+leaves the old code running until the shell restarts. The tests read their
+sources from the manifest's folder (`test/ui.js`).
 
 `test/fixtures/local-v1/` holds the local interface's own conformance
 documents from HopSense's repository, so the plugin is tested against what

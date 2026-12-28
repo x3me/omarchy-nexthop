@@ -46,7 +46,7 @@ Column {
     if (!sp) return ""
     if (careOnHotspot)
       return "Speed checks are paused on this phone's hotspot,\n"
-        + "which is sharing its mobile data. Setup turns this off."
+        + "which is sharing its mobile data. Settings turns this off."
     var lines = []
     if (sp.last_down_mbps === null || sp.last_down_mbps === undefined) {
       if (sp.last_failure)
@@ -163,7 +163,11 @@ Column {
     Text {
       id: lagLabel
       textFormat: Text.PlainText
-      text: "LAG"
+      // Lag, not the round trip: the felt figure, folding jitter and loss
+      // into the round trip (the chart's heading below is the raw median).
+      // Never called the scored figure: Responsiveness is scored from
+      // `now_ms`, which this is not.
+      text: "LAG · TYPICAL"
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -183,8 +187,7 @@ Column {
           return tab.outage ? "no reply" : "--"
         var best = typeof l.lag.best_ms === "number" ? Math.round(l.lag.best_ms) : "--"
         var worst = typeof l.lag.worst_ms === "number" ? Math.round(l.lag.worst_ms) : "--"
-        return "best " + best + " · typical " + Math.round(l.lag.typical_ms)
-          + " ms · worst " + worst
+        return Math.round(l.lag.typical_ms) + " ms · best " + best + " · worst " + worst
       }
       color: tab.panel.fg
       font.family: tab.panel.fontFamily
@@ -310,7 +313,7 @@ Column {
       text: {
         var n = tab.live && tab.live.legs ? tab.live.legs.internet : null
         if (!n || typeof n.p50_ms !== "number") return ""
-        return "p50 " + Math.round(n.p50_ms) + " ms · p95 "
+        return "round trip · median " + Math.round(n.p50_ms) + " ms · p95 "
           + (typeof n.p95_ms === "number" ? Math.round(n.p95_ms) : "--") + " ms · jitter "
           + (typeof n.jitter_ms === "number" ? n.jitter_ms.toFixed(1) : "--") + " ms"
       }
@@ -414,38 +417,74 @@ Column {
       }
     }
 
-    // The peak test, the agent's: shown only while its module is on, and
-    // disabled while one is asked for or running. Its answer is said on
-    // the Speed tab.
-    Rectangle {
+    // Speed check: the ordinary check that feeds Speed, at most the agent's
+    // own figure beside it (Panel's speedCheck). Its progress is the agent's
+    // (live.speed); a press that may spend billed data asks again first; on
+    // a phone's hotspot with checks off it says so instead. The peak test is
+    // on the Speed tab, with its own cost.
+    Row {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      visible: tab.panel.peakOn
-      width: runLabel.implicitWidth + Style.space(24)
-      height: Style.space(28)
-      color: runHover.hovered
-        ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
-        : Style.normalFillFor(tab.panel.fg, Commons.Color.accent)
-      border.width: Style.normalBorderWidth
-      border.color: Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
+      spacing: Style.space(10)
+      visible: tab.panel.agentReady
 
       Text {
-        id: runLabel
+        anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
-        anchors.centerIn: parent
-        text: tab.panel.peak && tab.panel.peak.running ? "󰓅 Testing…"
-          : tab.panel.peakBusy || tab.panel.peakPressed ? "󰓅 Waiting…"
-          : "󰓅 Run test"
-        color: tab.panel.fg
+        text: Agent.meteredCare(tab.live) ? "not on a phone's hotspot"
+          : tab.panel.speedArmed ? Agent.speedCost(tab.live) + (Agent.tethered(tab.live) ? " of mobile data" : " on a metered link")
+          : Agent.speedCost(tab.live)
+        color: tab.panel.speedArmed ? tab.panel.warnTone : tab.panel.dim
         font.family: tab.panel.fontFamily
-        font.pixelSize: Style.font.bodySmall
+        font.pixelSize: Style.font.caption
       }
-      HoverHandler { id: runHover }
-      TapHandler {
-        enabled: !tab.panel.peakBusy
-        onTapped: tab.panel.runPeakTest()
+
+      Rectangle {
+        id: checkButton
+        visible: !Agent.meteredCare(tab.live)
+        readonly property string progress: Agent.speedProgress(tab.panel.speed)
+        readonly property bool busy: tab.panel.speedBusy || tab.panel.peakBusy
+        width: checkLabel.implicitWidth + Style.space(24)
+        height: Style.space(28)
+        color: checkHover.hovered && !busy
+          ? Style.hoverFillFor(tab.panel.fg, Commons.Color.accent)
+          : Style.normalFillFor(tab.panel.fg, Commons.Color.accent)
+        border.width: Style.normalBorderWidth
+        border.color: tab.panel.speedArmed ? tab.panel.warnTone
+          : Style.normalBorderFor(tab.panel.fg, Commons.Color.accent)
+
+        Text {
+          id: checkLabel
+          textFormat: Text.PlainText
+          anchors.centerIn: parent
+          text: "󰓅 " + (checkButton.progress !== "" ? checkButton.progress   // nf-md-speedometer
+            : tab.panel.speedAsking ? "Asking\u2026"
+            : tab.panel.speedArmed ? "Run it"
+            : "Speed check")
+          color: checkButton.busy ? tab.panel.dim : tab.panel.fg
+          font.family: tab.panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+        HoverHandler { id: checkHover }
+        TapHandler {
+          enabled: !checkButton.busy
+          onTapped: tab.panel.speedCheck(false)
+        }
       }
     }
+  }
+
+  // What became of the last press, in a line, for a minute: the agent's own
+  // sentence where it wrote one for a person.
+  Text {
+    width: parent.width
+    visible: text !== ""
+    textFormat: Text.PlainText
+    wrapMode: Text.WordWrap
+    text: tab.panel.speedSaid
+    color: tab.panel.dim
+    font.family: tab.panel.fontFamily
+    font.pixelSize: Style.font.caption
   }
 
 }

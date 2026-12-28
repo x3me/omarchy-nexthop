@@ -8,7 +8,7 @@ import "agent.js" as Agent
 
 // Nexthop's bar entry: the one always-visible surface. Colour carries the
 // state — the number is detail, the colour is the verdict. Clicking opens
-// the panel; middle-click asks for a peak speed test.
+// the panel; middle-click asks for a speed check.
 BarWidget {
   id: root
   moduleName: "io.github.x3me.nexthop"
@@ -84,6 +84,7 @@ BarWidget {
     root.appsData = null
     root.agentStatus = ""
     root.failures = 0
+    root.hsLooked = false
     root.restartStream()
   }
 
@@ -179,6 +180,33 @@ BarWidget {
     // starts the new one at once.
     root.restarting = true
     stateStream.running = false
+  }
+
+  // HopSense taken off this computer under a running reader: the reader
+  // runs on from its deleted program and keeps saying "not running", so the
+  // panel offered to start a HopSense that was no longer there. When
+  // HopSense's reading turns to not running, bin/agent is asked once
+  // whether its program is still there (`--version`): gone (127), and the
+  // stream is started again, whose own 127 says "no longer installed";
+  // there, and nothing changes. An answer under another source is dropped,
+  // and nothing here ever changes the source.
+  property bool hsLooked: false
+  onAgentStatusChanged: {
+    if (root.agentStatus === "ok") { root.hsLooked = false; return }
+    if (root.agentStatus !== "not-running" || root.source !== "hopsense") return
+    if (root.hsLooked || hsLook.running) return
+    root.hsLooked = true
+    hsLook.gen = root.readGen
+    hsLook.running = true
+  }
+  Process {
+    id: hsLook
+    property int gen: -1
+    command: ["sh", root.agentBin, "hopsense", "--version"]
+    onExited: function (code, status) {
+      if (hsLook.gen !== root.readGen || root.source !== "hopsense") return
+      if (code === 127 && root.agentStatus === "not-running") root.checkAgain()
+    }
   }
 
   // "Check again" on the panel's cards: look for the agent now.
@@ -421,8 +449,14 @@ BarWidget {
 
   // The figure beside the glyph: score, lag or how long something has been
   // down; "" when the glyph says it all.
+  // With nothing to read because a step of the person's is missing, the
+  // bar says so beside its gauge ("Set up", "!") and its tooltip names the
+  // step (agent.js waitingWords); while it only waits, nothing.
+  readonly property var stepWords: agentReady ? null : Agent.waitingWords(agentStatus, source, engineState)
   readonly property string barLabel: {
-    if (netState === "no-agent" || netState === "captive" || netState === "paused")
+    if (netState === "no-agent")
+      return root.stepWords && root.stepWords.mark ? String(root.stepWords.mark) : ""
+    if (netState === "captive" || netState === "paused")
       return ""
     var since = Agent.downSince(live, netState)
     if (Agent.isDown(netState) || netState === "dns-failing"
@@ -549,8 +583,7 @@ BarWidget {
     useActiveColor: false
     tooltipText: {
       if (root.noService) return "Nexthop: this bar does not reach Nexthop's service"
-      var waiting = Agent.waitingWords(root.agentStatus, root.source, root.engineState)
-      if (waiting && !root.agentReady) return waiting.tip
+      if (root.stepWords) return root.stepWords.tip
       if (!root.live) return "Nexthop: waiting"
       if (root.stale) return "Nexthop: no data for " + root.staleForS + " s"
       var l = root.live
@@ -572,10 +605,12 @@ BarWidget {
 
     onPressed: function(b) {
       if (b === Qt.MiddleButton) {
-        // The easiest way to spend a phone's data by accident is a stray
-        // middle-click saturating the link. The agent refuses a peak test on
-        // a hotspot anyway; there the panel opens instead, where its Speed tab
-        // says why. With no agent, or the test off, the panel says that too.
+        // A speed check, the ordinary one that feeds Speed (Panel's
+        // speedCheck), never the peak test. A stray middle click is the
+        // easiest way to spend a phone's data by accident, so where a check
+        // may cost (a hotspot, or checks allowed on metered links) the panel
+        // opens on the Overview with the cost and asks for the press there;
+        // where none can run, it opens and says why.
         if (panelLoader.item && panelLoader.item.middleClick)
           panelLoader.item.middleClick()
       } else {

@@ -213,7 +213,7 @@ Column {
 
   PanelSeparator { width: parent.width }
 
-  // ---- content-check history ---------------------------------------------
+  // ---- the speed checks' history ---------------------------------------------
   Item {
     width: parent.width
     height: historyLabel.implicitHeight
@@ -402,7 +402,7 @@ Column {
     if (!tab.panel.peakOn) {
       if (tab.peakModule && tab.peakModule.state === "unavailable")
         return "The peak test is not available on this computer."
-      return "The peak test is off. Setup turns it on."
+      return "The peak test is off. Settings turns it on."
     }
     if (Agent.meteredCare(tab.panel.live))
       return "No peak test on a phone's hotspot: it would spend its mobile data."
@@ -454,14 +454,15 @@ Column {
         anchors.centerIn: parent
         text: tab.peak && tab.peak.running ? "󰓅 Testing…"
           : tab.panel.peakBusy || tab.panel.peakPressed ? "󰓅 Waiting…"
-          : "󰓅 Run test"
-        color: tab.panel.fg
+          : "󰓅 Peak test"
+        color: tab.panel.speedBusy ? tab.panel.dim : tab.panel.fg
         font.family: tab.panel.fontFamily
         font.pixelSize: Style.font.bodySmall
       }
       HoverHandler { id: runHover }
       TapHandler {
-        enabled: !tab.panel.peakBusy
+        // Never beside a speed check (Panel's runPeakTest refuses it too).
+        enabled: !tab.panel.peakBusy && !tab.panel.speedBusy
         onTapped: tab.panel.runPeakTest()
       }
     }

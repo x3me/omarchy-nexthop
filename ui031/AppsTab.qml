@@ -30,10 +30,11 @@ Column {
   readonly property string sinceText: module && typeof module.since === "number"
     ? "totals since " + Agent.hhmm(module.since) : ""
 
-  // Another user's programs are one row with no name; the agent never looks
-  // into them.
+  // The system's and other users' programs are one row with no name (the
+  // agent's `other_user`: owned by another account, root's services among
+  // them); the agent never looks into them.
   function nameOf(a) {
-    if (a.other_user) return "Another user's programs"
+    if (a.other_user) return "System & other users"
     return a.name ? String(a.name) : "unnamed"
   }
 
@@ -67,7 +68,7 @@ Column {
     width: parent.width
     wrapMode: Text.WordWrap
     text: tab.module ? "Collecting — the first reading lands within a few seconds."
-      : "Off. Setup turns on Apps using the network."
+      : "Off. Settings turns on Apps using the network."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.bodySmall

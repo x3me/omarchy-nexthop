@@ -74,6 +74,6 @@ equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: null })
 
 equal(tip(speed, none, true),
       "Speed checks are paused on this phone's hotspot,\n"
-      + "which is sharing its mobile data. Setup turns this off.", "hotspot");
+      + "which is sharing its mobile data. Settings turns this off.", "hotspot");
 
 console.log("speed tip ok");

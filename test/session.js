@@ -290,8 +290,20 @@ check(panel.includes(`'if [ -f "$1/history.db" ] || [ -f "$1/nexthopd.lock" ]; t
   "the old history is recognised by 0.2's own files, not by a folder of that name");
 check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hostWidget\.retired\)/.test(panel),
   "the old history's removal is offered only once nexthopd is confirmed gone");
-check(code("SwitchCard.qml").includes('text: "rm -r " + Agent.shellWord(card.panel.stateDir)'),
-  "the removal line is the exact path, quoted when it needs to be");
+{
+  const sw = code("SwitchCard.qml");
+  check(sw.includes('readonly property string removal: "rm -r " + Agent.shellWord(card.panel.stateDir)'),
+    "the removal command is the exact path, quoted when it needs to be");
+  // Behind its own word, shown only with the note (which waits for
+  // retirement), and copy-only: nothing on the card runs it.
+  check(/visible: card\.switchNote && !card\.removalShown\s*text: "Remove Nexthop 0\.2's history…"/.test(sw)
+    && /visible: card\.switchNote && card\.removalShown/.test(sw)
+    && /copyCmd\.text = card\.removal/.test(sw) && /command: \["wl-copy"\]/.test(sw)
+    && (sw.match(/command:/g) || []).length === 1,
+    "the removal is behind details, copied, never run");
+  check(/\(card\.panel\.planCarried \? " · plan carried over" : ""\)/.test(sw) && !/carried over" :/.test(sw.replace(/planCarried \? " · plan carried over"/, "")),
+    "the plan is said carried only on the panel's word that its writes succeeded");
+}
 for (const f of UI.files.filter((x) => x.endsWith(".qml")))
   check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
 check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
@@ -299,11 +311,23 @@ check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours"
   && (panel.match(/copyProc\.running = true/g) || []).length === 1,
   "Copy report: read under one source, copied only if still that source's and whole");
 check(!/\| wl-copy/.test(panel), "no report is piped straight to the clipboard");
-check(/readonly property bool carryDue: Agent\.carryDue\(agentReady, source, live \? live\.settings : null,\s*settingOf\("settingsCarried", false\) === true\)\n/.test(panel)
-  && /onCarryDueChanged: if \(carryDue\) Qt\.callLater\(carryOverSettings\)/.test(panel)
-  && /if \(carryDue\) Qt\.callLater\(carryOverSettings\)\n\s*\}/.test(panel),
-  "the carry-over is driven by the engine's readiness, at once and on every change");
-check((panel.match(/carryOverSettings\b/g) || []).length === 3 && !/switchTold[^\n]*carry|carry[^\n]*switch(Told|NoteDue|Dismissed)/.test(panel),
+// The carry is asked by a function on each change it depends on, never by a
+// binding (0.3.0's `carryDue` binding looped at every shell start).
+check(/function maybeCarry\(\) \{\s*if \(Agent\.carryDue\(root\.agentReady, root\.source, root\.live \? root\.live\.settings : null,\s*root\.settingOf\("settingsCarried", false\) === true\)\)\s*Qt\.callLater\(root\.carryOverSettings\)\s*\}/.test(panel)
+  && !/property bool carryDue|onCarryDueChanged/.test(panel),
+  "the carry-over is asked by a function, not a binding");
+{
+  const ready = panel.slice(panel.indexOf("onAgentReadyChanged: {"), panel.indexOf("}", panel.indexOf("onAgentReadyChanged: {")));
+  const made = panel.slice(panel.indexOf("Component.onCompleted: {", panel.indexOf("function carryOverSettings")));
+  const overlay = panel.slice(panel.indexOf("onSettingsChanged: {"), panel.indexOf("function settingOf"));
+  check(/maybeCarry\(\)/.test(ready) && /^Component\.onCompleted: \{[\s\S]{0,200}?maybeCarry\(\)/.test(made)
+    && /settingsOverlay = kept \? next : \(\{\}\)\s*maybeCarry\(\)/.test(overlay)
+    && /onLiveHasSettingsChanged: maybeCarry\(\)/.test(panel) && /onSourceChanged: maybeCarry\(\)/.test(panel)
+    && /readonly property bool liveHasSettings: !!\(live && live\.settings\)/.test(panel),
+    "it is asked when the engine is ready, the panel is made, the entry's settings or the source change, and the engine's settings arrive");
+}
+check((panel.match(/carryOverSettings\b/g) || []).length === 2 && (panel.match(/maybeCarry\(\)/g) || []).length === 6
+  && !/switchTold[^\n]*carry|carry[^\n]*switch(Told|NoteDue|Dismissed)/.test(panel),
   "and by nothing about the switch-over note: dismissing it leaves the carry owed");
 check(/onRunningChanged: \{\s*if \(!running\) return\s*var text = Agent\.clipboardText\(copyProc\.text, root\.reportGen, root\.readGen\)/.test(panel)
   && /if \(text === null\) \{ copyProc\.running = false; return \}\s*copyProc\.write\(text\)/.test(panel)
@@ -339,10 +363,41 @@ check(/readonly property bool needsUpdate: source === "engine" && !yielded\s*&& 
   "an engine too old for its arguments, or not its own build, is offered the press (Update, Install again)");
 check(/return Agent\.oldEngineWords\(card\.host \? card\.host\.retireFacts : null\)/.test(card),
   "the card says why the engine waits for 0.2, by the retire helper's facts");
-const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("// Later, not inside the change"));
+check(/visible: !card\.needsInstall && !card\.needsUpdate && !card\.yielded\s*label: "󰑐 Check again"/.test(card)
+  && /onActivated: if \(card\.host\) card\.host\.checkAgain\(\)/.test(card) && !/useEngine\(\)\s*\n\s*card\.host\.checkAgain/.test(card),
+  "no Check again on the card of an engine that gave way, and Check again never switches the source");
+// The bar says a missing step beside its gauge, from the same words as the
+// panel's header; the panel's told line is the count; "Setup" still reaches
+// the tab now named Settings.
+check(/readonly property var stepWords: agentReady \? null : Agent\.waitingWords\(agentStatus, source, engineState\)/.test(bar)
+  && /if \(netState === "no-agent"\)\s*return root\.stepWords && root\.stepWords\.mark \? String\(root\.stepWords\.mark\) : ""/.test(bar)
+  && /if \(root\.stepWords\) return root\.stepWords\.tip/.test(bar),
+  "with nothing to read, the bar's mark and tooltip name the person's step");
+check(/text: Agent\.modulesLine\(card\.panel\.modulesData\)/.test(code("SwitchCard.qml"))
+  && /&& Agent\.modulesLine\(modulesData\) !== ""/.test(panel) && !/defaults\.line/.test(panel + code("SwitchCard.qml")),
+  "the told line counts the modules, never quotes the agent's sentence");
+check(/var i = root\.tabNames\.indexOf\(name === "Setup" \? "Settings" : name\)/.test(panel)
+  && /"Apps", "Events", "Settings"\]/.test(panel), "the cog's tab is Settings, and Setup still reaches it");
+// HopSense removed under a running reader: looked for once, by bin/agent,
+// when its reading turns to not running; gone, the stream is started again;
+// the source is never changed here.
+{
+  const look = bar.slice(bar.indexOf("property bool hsLooked: false"), bar.indexOf("function checkAgain()"));
+  check(/command: \["sh", root\.agentBin, "hopsense", "--version"\]/.test(look)
+    && /if \(root\.agentStatus !== "not-running" \|\| root\.source !== "hopsense"\) return\s*if \(root\.hsLooked \|\| hsLook\.running\) return\s*root\.hsLooked = true/.test(look)
+    && /if \(root\.agentStatus === "ok"\) \{ root\.hsLooked = false; return \}/.test(look)
+    && /if \(hsLook\.gen !== root\.readGen \|\| root\.source !== "hopsense"\) return\s*if \(code === 127 && root\.agentStatus === "not-running"\) root\.checkAgain\(\)/.test(look)
+    && !/useEngine|useHopSense|source =/.test(look) && /root\.hsLooked = false\s*root\.restartStream\(\)/.test(bar),
+    "HopSense not running: its program looked for once a turn, a stale answer dropped, the stream restarted only when it is gone, no switch");
+}
+const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("onAgentReadyChanged: {"));
 check(/if \(writes === null\) return/.test(carry) && (carry.match(/writeSetting\("settingsCarried", true\)/g) || []).length === 2
-  && /if \(left > 0\) return\s*root\.carrying = false\s*if \(!failed\) root\.writeSetting\("settingsCarried", true\)/.test(carry),
+  && /if \(left > 0\) return\s*root\.carrying = false\s*if \(failed\) return\s*root\.writeSetting\("settingsCarried", true\)/.test(carry),
   "the carry-over is marked done only when there was nothing to write, or every write succeeded");
+check(/var plan = writes\.some\(function \(w\) \{ return w\[0\] === "plan_down_mbps" \|\| w\[0\] === "plan_up_mbps" \}\)/.test(carry)
+  && /if \(failed\) return\s*root\.writeSetting\("settingsCarried", true\)\s*if \(plan\) root\.planCarried = true/.test(carry)
+  && (panel.match(/planCarried = true/g) || []).length === 1 && /root\.carrying = false\s*root\.planCarried = false/.test(panel),
+  "\"plan carried over\" only after plan writes that all succeeded, under the source they were made to");
 check(/Agent\.carryOver\(/.test(carry) && !/metered_checks/.test(carry), "the carry-over's writes are agent.js carryOver's alone");
 
 if (problems.length) {

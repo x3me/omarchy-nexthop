@@ -71,7 +71,7 @@ Panel {
       parts.push("A newer version of Nexthop is published.\n\n"
         + "omarchy plugin update io.github.x3me.nexthop\n\n"
         + "That shows you what changed before applying it. "
-        + "These checks can be turned off in the panel's Setup tab (the cog).")
+        + "These checks can be turned off in the panel's Settings (the cog).")
     if (agentUpdateAvailable)
       parts.push("HopSense " + (live.update.latest || "") + " is available.\n\n"
         + "hopsense-agent update")
@@ -113,6 +113,7 @@ Panel {
   onReadGenChanged: {
     root.writeQueue = []
     root.carrying = false
+    root.planCarried = false
     // A report asked under the source before is not copied, or said.
     root.reportState = ""
     root.reportGen = -1
@@ -124,6 +125,12 @@ Panel {
     root.weekIndex = null
     root.modulesData = null
     root.defaultsRanFor = ""
+    // A speed check asked under the source before: its client stopped, its
+    // answer never said (the agent runs the check it took either way).
+    if (speedAsk.running) speedAsk.running = false
+    root.speedAsking = false
+    root.speedArmed = false
+    root.speedSaid = ""
   }
 
   // ---- the agent's reading, through the bar entry ------------------------------
@@ -144,7 +151,7 @@ Panel {
 
   // ---- what the stream should carry ------------------------------------------
   readonly property var tabNames: ["Overview", "Latency", "Speed", "Wi-Fi",
-                                   "Apps", "Events", "Setup"]
+                                   "Apps", "Events", "Settings"]
   property int currentTab: 0
   // Each tab opens at its top.
   onCurrentTabChanged: tabScroll.contentY = 0
@@ -188,6 +195,7 @@ Panel {
       kept = true
     }
     settingsOverlay = kept ? next : ({})
+    maybeCarry()
   }
 
   function settingOf(key, fallback) {
@@ -420,8 +428,8 @@ Panel {
   // open first).
   property bool toldDismissed: false
   readonly property bool toldLineDue: agentReady && !toldDismissed
-    && !!(modulesData && modulesData.defaults && modulesData.defaults.told === false
-          && modulesData.defaults.line)
+    && !!(modulesData && modulesData.defaults && modulesData.defaults.told === false)
+    && Agent.modulesLine(modulesData) !== ""
 
   // HopSense's own icon out of the bar in Nexthop's name (0.1.97's `modules
   // defaults nexthop` on a Linux desktop where nobody chose): said once,
@@ -457,15 +465,29 @@ Panel {
 
   // Nexthop's own settings that the engine now keeps: carried over once,
   // when the engine is first read with its settings, and only where it has
-  // no value of its own (HopSense is never written to). agent.js carryDue
+  // no value of its own (no 0.2 setting is written into HopSense). agent.js carryDue
   // says when and carryOver what; it is marked done only once every write
   // has succeeded, so a write that failed is tried again the next time the
   // engine is ready (a restart, a new source, the next shell). Driven by the
   // engine's readiness, never by the switch-over note: dismissing the note,
   // on HopSense or after a failed write, leaves the carry owed.
+  // Asked whenever what it depends on changes (the engine ready, the
+  // source, the engine's settings arriving, the bar entry's own) and once
+  // the panel is made, already ready or not: a function called on those
+  // changes, never a binding, which read the entry while the shell was
+  // handing it over and looped at every shell start.
   property bool carrying: false
-  readonly property bool carryDue: Agent.carryDue(agentReady, source, live ? live.settings : null,
-                                                  settingOf("settingsCarried", false) === true)
+  // This session's carry wrote the plan's speeds, and every write of it
+  // succeeded: only then does the switch-over note say the plan came along.
+  property bool planCarried: false
+  readonly property bool liveHasSettings: !!(live && live.settings)
+  function maybeCarry() {
+    if (Agent.carryDue(root.agentReady, root.source, root.live ? root.live.settings : null,
+                       root.settingOf("settingsCarried", false) === true))
+      Qt.callLater(root.carryOverSettings)
+  }
+  onLiveHasSettingsChanged: maybeCarry()
+  onSourceChanged: maybeCarry()
   function carryOverSettings() {
     if (!root.agentReady || !root.live.settings) return
     if (root.carrying || root.settingOf("settingsCarried", false) === true) return
@@ -481,29 +503,30 @@ Panel {
     root.carrying = true
     var left = writes.length
     var failed = false
+    var plan = writes.some(function (w) { return w[0] === "plan_down_mbps" || w[0] === "plan_up_mbps" })
     for (var i = 0; i < writes.length; i++) {
       root.agentWrite(["settings", "set", writes[i][0], String(writes[i][1])], function (code) {
         if (code !== 0) failed = true
         left -= 1
         if (left > 0) return
         root.carrying = false
-        if (!failed) root.writeSetting("settingsCarried", true)
+        if (failed) return
+        root.writeSetting("settingsCarried", true)
+        if (plan) root.planCarried = true
       })
     }
   }
-  // Later, not inside the change: the carry-over writes a setting that
-  // carryDue itself reads.
-  onCarryDueChanged: if (carryDue) Qt.callLater(carryOverSettings)
 
   onAgentReadyChanged: {
     if (!agentReady) return
     requestModules()
     if (!oldDataProc.running && oldData === "") oldDataProc.running = true
+    maybeCarry()
   }
   Component.onCompleted: {
     console.info("nexthop: " + Agent.uiTag() + ", panel")
     if (agentReady) { requestModules(); oldDataProc.running = true }
-    if (carryDue) Qt.callLater(carryOverSettings)
+    maybeCarry()
   }
 
   // ---- the peak test ---------------------------------------------------------------
@@ -521,12 +544,89 @@ Panel {
   function runPeakTest() {
     if (!root.agentReady) { root.showTab("Speed"); return }
     if (!root.peakOn || Agent.meteredCare(root.live)) { root.showTab("Speed"); return }
-    if (root.peakBusy || root.peakPressed) return
+    // Never beside a speed check: two transfers would measure each other.
+    if (root.peakBusy || root.peakPressed || root.speedBusy) return
     root.peakPressed = true
     pressedReset.restart()
     root.agentWrite(["peak", "--no-wait"])
   }
-  function middleClick() { root.runPeakTest() }
+
+  // ---- the speed check, on a press --------------------------------------------------
+  //
+  // The ordinary check that feeds Speed, at most the agent's own
+  // `check_max_bytes` (44 MB on a desktop), asked for through the agent's own
+  // command (agent.js speedAskLines: its MCP server's run_speed_check) by a
+  // client started on a press and ended by the answer. Not the write queue,
+  // which the answer would hold for up to 45 s. One at a time, never beside a
+  // peak test; a press that may spend billed data (a phone's hotspot, or
+  // checks allowed on metered links) asks first; the answer is believed only
+  // under the source it was asked of; a check still waiting or running when
+  // the answer comes is shown from live.speed, never asked for again.
+  readonly property var speed: agentReady && live.speed ? live.speed : null
+  readonly property bool speedBusy: speedAsking
+    || (!!speed && (speed.running === true || !!speed.asked))
+  property bool speedAsking: false
+  property int speedGen: -1
+  property bool speedArmed: false
+  property string speedSaid: ""
+  Timer { id: speedDisarm; interval: 8000; onTriggered: root.speedArmed = false }
+  Timer { id: speedSaidReset; interval: 60000; onTriggered: root.speedSaid = "" }
+  // The server answers within 45 s of the call; past a minute it is not
+  // believed and its client is stopped.
+  Timer { id: speedAskCap; interval: 60000; onTriggered: if (speedAsk.running) speedAsk.running = false }
+
+  // A press of Speed check, or (`fromBar`) the bar's middle click or the
+  // IPC's speedTest. From the bar, a check that cannot run here (no agent
+  // reading, a hotspot with checks off) or that may spend billed data opens
+  // the panel's Overview, where the reason or the cost is said; the bar only
+  // ever arms a costed check, and the second press is the person's, there.
+  function speedCheck(fromBar) {
+    var costs = Agent.speedCosts(root.live)
+    if (!root.agentReady || Agent.meteredCare(root.live)) { if (fromBar) root.showTab("Overview"); return }
+    if (root.speedBusy || root.peakBusy || root.peakPressed) return
+    if (costs && (fromBar || !root.speedArmed)) {
+      root.speedArmed = true
+      speedDisarm.restart()
+      if (fromBar) root.showTab("Overview")
+      return
+    }
+    root.speedArmed = false
+    speedDisarm.stop()
+    root.speedSaid = ""
+    speedSaidReset.stop()
+    root.speedGen = root.readGen
+    root.speedAsking = true
+    speedAsk.out = ""
+    speedAsk.command = root.agentCommand(["mcp"])
+    speedAsk.stdinEnabled = true
+    speedAsk.running = true
+    speedAskCap.restart()
+  }
+  function middleClick() { root.speedCheck(true) }
+  Process {
+    id: speedAsk
+    property string out: ""
+    stdinEnabled: true
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: speedAsk.out = text
+    }
+    onRunningChanged: {
+      if (!running) return
+      speedAsk.write(Agent.speedAskLines(Agent.UI_RELEASE))
+      // The end of its input is what ends the server, once it has answered.
+      speedAsk.stdinEnabled = false
+    }
+    onExited: function (code, status) {
+      speedAskCap.stop()
+      if (root.speedGen !== root.readGen) return
+      root.speedAsking = false
+      root.speedSaid = Agent.speedWords(Agent.speedAnswer(speedAsk.out))
+      speedAsk.out = ""
+      if (root.speedSaid !== "") speedSaidReset.restart()
+      root.requestTests()
+    }
+  }
 
   // A plain-text summary of the last 24 hours on the clipboard, for an ISP
   // ticket: the agent writes it, wl-copy carries it.
@@ -612,7 +712,9 @@ Panel {
   function toggle() { root.opened ? root.close() : root.openFromHotkey() }
 
   function showTab(name) {
-    var i = root.tabNames.indexOf(name)
+    // "Setup" was the tab's name until 0.3.1; a keybinding that names it
+    // still reaches it.
+    var i = root.tabNames.indexOf(name === "Setup" ? "Settings" : name)
     if (i >= 0) root.currentTab = i
     root.openFromHotkey()
   }
@@ -653,7 +755,7 @@ Panel {
     function show(): void { root.openFromHotkey() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function speedTest(): void { root.runPeakTest() }
+    function speedTest(): void { root.speedCheck(true) }
     function showTab(name: string): void { root.showTab(name) }
   }
 

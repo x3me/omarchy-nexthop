@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "agent.js" as Agent
 
 // What the panel shows instead of its tabs while there is no reading, and
@@ -148,8 +149,7 @@ Column {
         if (card.installOutcome === "done" && card.status === "not-running")
           return Agent.installWords("done")
         if (card.needsInstall)
-          return "Nexthop's engine does the measuring, on this computer: the same two "
-            + "legs, speed checks and history. It is not installed yet."
+          return "Measures this computer's connection."
         if (card.damaged)
           return "The engine's file does not match its checksum, so it is not run. "
             + "Install it again: the same checked download."
@@ -218,9 +218,30 @@ Column {
       text: card.installing
         ? (Agent.installStageWords(card.installStage) || "Starting…")
         : (card.installOutcome !== "" ? Agent.installWords(card.installOutcome)
-           : "About 10 MB from hopsense.net · no account, no root")
+           : "About 10 MB")
       color: card.installFailed ? card.panel.warnTone
         : (card.installing ? card.panel.fg : card.panel.dim)
+    }
+    // Where it comes from and what it is, behind an (i) beside the size.
+    Text {
+      id: installInfo
+      readonly property bool idle: !card.installing && card.installOutcome === ""
+      visible: idle
+      textFormat: Text.PlainText
+      x: installAside.x + installAside.contentWidth + Style.space(8)
+      y: installAside.y
+      text: "󰋽"   // nf-md-information_outline
+      color: installInfoHover.hovered ? card.panel.fg : card.panel.dim
+      font.family: card.panel.fontFamily
+      font.pixelSize: Style.font.caption
+      HoverHandler { id: installInfoHover }
+      PanelToolTip {
+        visible: installInfoHover.hovered && installInfo.idle
+        text: "Nexthop's engine: HopSense's open-source agent, built under Nexthop's name. "
+          + "From hopsense.net, the one build this Nexthop pins, checked against its SHA-256 "
+          + "before it is used. Installed for your user: no account, no root. Nothing is "
+          + "downloaded until you press."
+      }
     }
   }
 
@@ -253,15 +274,13 @@ Column {
     }
   }
 
-  // Look again: after HopSense was started or stopped by hand, or the engine
-  // gave way to a HopSense that has since gone.
+  // Look again: after HopSense was started or stopped by hand. Not on the
+  // card of an engine that gave way: there it restarted the engine, which
+  // gave way again, beside Use HopSense. A HopSense that has since gone is
+  // reached through Use HopSense, whose card then offers Nexthop's engine.
   CardButton {
-    visible: !card.needsInstall && !card.needsUpdate
+    visible: !card.needsInstall && !card.needsUpdate && !card.yielded
     label: "󰑐 Check again"   // nf-md-refresh
-    onActivated: {
-      if (!card.host) return
-      if (card.yielded && card.host.session) card.host.session.useEngine()
-      card.host.checkAgain()
-    }
+    onActivated: if (card.host) card.host.checkAgain()
   }
 }

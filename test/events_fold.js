@@ -113,4 +113,14 @@ equal(Link({ ts: 100, ended_ts: 183, end_unseen: false }), "for 1m 23s",
 equal(Link({ ts: 100, ended_ts: 3825, end_unseen: false }), "for 1h 2m", "link long");
 equal(Link({ ts: 100, ended_ts: 100 }), "", "link instant");
 
+// The week's day names: a Repeater's delegate has no parent while it is
+// made, so the row's width is read by its id (0.3.0 read `parent.width`
+// there and threw a TypeError for every day, each time the tab opened).
+{
+  const labels = src.slice(src.indexOf("id: weekLabels"), src.indexOf("text: modelData.name"));
+  if (!/visible: modelData\.part \* weekLabels\.width > /.test(labels) || !/x: modelData\.mid \* weekLabels\.width - /.test(labels)
+      || /parent\.width/.test(labels.replace(/^\s*\/\/.*$/gm, "").replace(/^\s*width: parent\.width$/m, "")))
+    throw new Error("the week's day names read their row's width through a parent that is null while they are made");
+}
+
 console.log("event durations ok");

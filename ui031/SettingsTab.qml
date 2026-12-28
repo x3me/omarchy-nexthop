@@ -130,8 +130,8 @@ Column {
     width: parent.width
     wrapMode: Text.WordWrap
     text: tab.panel.source === "hopsense"
-      ? "HISTORY AND SETTINGS: HOPSENSE'S, IN ITS OWN APP"
-      : "HISTORY AND SETTINGS: NEXTHOP'S ENGINE'S"
+      ? "KEPT BY HOPSENSE, IN ITS OWN APP"
+      : "KEPT BY NEXTHOP'S ENGINE"
   }
 
   // ---- what is measured ------------------------------------------------------

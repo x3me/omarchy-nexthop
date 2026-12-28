@@ -18,7 +18,7 @@ const names = [
   "bandCells", "SOURCES", "sourceName", "ENGINE_RUN_ARGS", "engineExit", "engineBackoff",
   "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord", "lockAnswer", "orphanFacts", "carryOver", "reportCopyable",
   "engineRunArgs", "flagRejected", "ENGINE_EXIT_PARENT", "EXIT_DAMAGED", "clipboardText", "carryDue", "oldEngineWords",
-  "engineStatus", "engineDamaged",
+  "engineStatus", "engineDamaged", "modulesLine",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -261,6 +261,27 @@ equal(A.waitingWords("not-running", "hopsense", "").head, "HOPSENSE NOT RUNNING"
 equal(A.waitingWords("missing", "hopsense", "").head, "HOPSENSE NOT INSTALLED", "HopSense gone");
 equal(A.waitingWords("ok", "engine", "running"), null, "a reading: nothing to say");
 equal(A.waitingWords("", "", "").head, "STARTING", "before the choice");
+// The modules this plugin turned on in its name, counted, never the agent's
+// sentence ("as in Nexthop"); the peak test said to run only on a press;
+// a module the person or a service turned on is not this line's to count.
+{
+  const mods = fixture("modules.json");
+  equal(A.modulesLine(mods), "4 extra measurements on · the peak test only when you press", "the fixture's four");
+  const one = { modules: [{ name: "apps", by: "nexthop", state: "on" }, { name: "peak", by: "you", state: "on" },
+                          { name: "kicks", by: "nexthop", state: "off" }] };
+  equal(A.modulesLine(one), "1 extra measurement on", "one, and the person's peak not counted");
+  equal(A.modulesLine({ modules: [{ name: "peak", by: "server", state: "on" }] }), "", "none of Nexthop's: nothing to say");
+  equal(A.modulesLine(null), "", "no document");
+}
+// The bar's mark beside its gauge: a step of the person's, named in the tip.
+equal(A.waitingWords("missing", "engine", "missing").mark, "Set up", "not installed: Set up");
+equal(/click to install its engine/.test(A.waitingWords("missing", "engine", "missing").tip), true, "and the tip names the step");
+equal(A.waitingWords("damaged", "engine", "damaged").mark, "!", "damaged: !");
+equal(A.waitingWords("update-agent", "engine", "").mark, "!", "too old: !");
+equal(A.waitingWords("missing", "hopsense", "").mark, "!", "HopSense gone: !");
+equal(A.waitingWords("not-running", "engine", "waiting").mark || "", "", "only waiting: no mark");
+equal(A.waitingWords("not-running", "engine", "yielded").mark || "", "", "gave way to HopSense: no mark");
+equal(A.waitingWords("", "", "").mark || "", "", "starting: no mark");
 equal(A.sourceName("engine") + " / " + A.sourceName("hopsense"), "Nexthop's engine / HopSense", "names");
 equal(A.shellWord("/home/ana/.local/state/nexthop"), "/home/ana/.local/state/nexthop", "a plain path as it is");
 equal(A.shellWord("/home/an a/.local/state/nexthop"), "'/home/an a/.local/state/nexthop'", "a space: quoted");

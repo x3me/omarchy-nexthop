@@ -353,7 +353,7 @@ Column {
     text: tab.sockets
       ? "Not enough measured connections yet. This fills in once a few "
         + "apps are talking over TCP."
-      : "Off. Setup turns on Timing as your apps see it."
+      : "Off. Settings turns on Timing as your apps see it."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption
