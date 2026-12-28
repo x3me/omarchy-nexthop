@@ -405,7 +405,7 @@ for (const [f, n] of [["SwitchCard.qml", 2], ["AgentCard.qml", 1]])
     && /onOpenedChanged: if \(root\.opened\) root\.lookForHopSense\(\)/.test(look)
     && /function lookForHopSense\(\) \{\s*if \(root\.agentStatus !== "not-running" \|\| root\.source !== "hopsense" \|\| hsLook\.running\) return/.test(look)
     && /if \(hsLook\.gen !== root\.readGen \|\| root\.source !== "hopsense"\) return\s*if \(code === 127 && root\.agentStatus === "not-running"\) root\.checkAgain\(\)/.test(look)
-    && !/useEngine|useHopSense|source =/.test(look) && /root\.hsLooked = false\s*root\.restartStream\(\)/.test(bar),
+    && !/useEngine|useHopSense|source =/.test(look) && /root\.hsLooked = false\s*root\.resetScored\(\)\s*root\.restartStream\(\)/.test(bar),
     "HopSense not running: its program looked for after the turn and on opening, a stale answer dropped, the stream restarted only when it is gone, no switch");
 }
 const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("onAgentReadyChanged: {"));

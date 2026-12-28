@@ -715,6 +715,105 @@ function modulesLine(d) {
         + (peak ? " · the peak test only when you press" : "");
 }
 
+// ---- 0.3.2: plain figures and words ------------------------------------------------
+
+/** The Wi-Fi's frames given up on, as a share of those sent since this
+ *  connection began (the station's `tx_failed` of `tx_packets`: frames the
+ *  radio sent, retried and never had acknowledged). { display, share }:
+ *  "0 %", "< 0.01 %", "0.4 %"; the bare count where the driver gives no
+ *  frames-sent figure (share null); "--" with no counter. */
+function lostWords(st) {
+    if (!st || typeof st.tx_failed !== "number" || st.tx_failed < 0) return { display: "--", share: null };
+    if (typeof st.tx_packets !== "number" || st.tx_packets <= 0)
+        return { display: String(st.tx_failed), share: null };
+    var pct = 100 * st.tx_failed / st.tx_packets;
+    if (st.tx_failed === 0) return { display: "0 %", share: 0 };
+    if (pct < 0.01) return { display: "< 0.01 %", share: pct };
+    return { display: (pct < 1 ? pct.toFixed(2) : pct < 10 ? pct.toFixed(1) : String(Math.round(pct))) + " %", share: pct };
+}
+
+// The agent's own sentences for a time it was not measuring (an `away`
+// event: HopSense's core/src/away.rs). A stop or a restart of the agent
+// shorter than a minute, as every shell restart is, is no news: it folds
+// into nothing. A longer one, a sleep or a shutdown, is said in a person's
+// words.
+var AWAY_STOPPED = "the agent was being stopped";
+var AWAY_NOT_RUNNING = "the agent was not running";
+var AWAY_SLEEP = "the machine was going to sleep";
+var AWAY_SHUTDOWN = "the machine was shutting down";
+var AWAY_FOLD_S = 60;
+
+/** An event this list leaves out: the agent's own short absence. Only one
+ *  whose end is known and under a minute; never one still open or whose
+ *  end nobody saw. */
+function awayFolds(e) {
+    if (!e || e.kind !== "away" || e.open === true || e.end_unseen === true) return false;
+    if (e.detail !== AWAY_STOPPED && e.detail !== AWAY_NOT_RUNNING) return false;
+    if (typeof e.ts !== "number" || typeof e.ended_ts !== "number") return false;
+    return e.ended_ts - e.ts < AWAY_FOLD_S;
+}
+
+/** An `away` event's row, in a person's words, naming what measures
+ *  (`who`, agent.js sourceName); "" for any other event. */
+function awayWords(e, who) {
+    if (!e || e.kind !== "away") return "";
+    var name = who || "the agent";
+    if (e.detail === AWAY_STOPPED) return "Not measuring: " + name + " was stopped";
+    if (e.detail === AWAY_NOT_RUNNING) return "Not measuring: " + name + " was not running";
+    if (e.detail === AWAY_SLEEP) return "Not measuring: the computer was asleep";
+    if (e.detail === AWAY_SHUTDOWN) return "Not measuring: the computer was off";
+    return "";
+}
+
+/** The agent has scored a minute lately: a row of `query --window 1h
+ *  --resolution minute` with `index_minutes` of 1 or more (the index the
+ *  agent stored as that minute closed). Until it has, its live index rests
+ *  on a window still filling (a first install, or the agent back after
+ *  more than an hour away), and the bar and the header say "measuring…".
+ *  true too for an agent that keeps no index per minute (before 0.1.97:
+ *  hasIndex), which cannot say, so nothing is held back there. */
+function scoredMinute(doc) {
+    if (!doc || !isList(doc.rows) || doc.rows.length === 0) return false;
+    if (!hasIndex(doc)) return true;
+    for (var j = 0; j < doc.rows.length; j++) {
+        var r = doc.rows[j];
+        if (r && typeof r.index_minutes === "number" && r.index_minutes >= 1 && typeof r.index === "number") return true;
+    }
+    return false;
+}
+var SCORED_LOOK_MS = 15000;
+var SCORED_LOOKS = 10;
+
+/** The mark the bar shows for a speed check its middle click started (no
+ *  panel opens for it): "running", "done", "failed" or "". `ask`: { on (a
+ *  check of the bar's was asked), answer (the call's result once it ended,
+ *  agent.js speedAnswer's, else ""), checkOk (the reused check's ok) };
+ *  `speed`: live.speed. An answer that came while the check still ran is
+ *  settled by the agent's own outcome. */
+function barMarkOf(ask, speed) {
+    if (!ask || !ask.on) return "";
+    var a = String(ask.answer || "");
+    if (a === "") return "running";
+    if (a === "measured") return "done";
+    if (a === "recent") return ask.checkOk === false ? "failed" : "done";
+    if (a === "running" || a === "waiting") {
+        if (speed && (speed.running === true || speed.asked)) return "running";
+        var o = speed ? speed.outcome : null;
+        if (o && o.result === "ok") return "done";
+        if (o && typeof o.result === "string") return "failed";
+        return "running";
+    }
+    return "failed";
+}
+var BAR_MARK_MS = 10000;
+
+/** A check's figure for its bar: Mbps, whole above 10, one decimal below;
+ *  "" with none. */
+function mbpsFigure(v) {
+    if (typeof v !== "number" || !isFinite(v) || v < 0) return "";
+    return v >= 10 ? String(Math.round(v)) : (Math.round(v * 10) / 10).toString();
+}
+
 /** A unix time as HH:MM on this computer's clock. */
 function hhmm(ts) {
     var d = new Date(ts * 1000);

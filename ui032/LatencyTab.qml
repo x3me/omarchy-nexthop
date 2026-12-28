@@ -83,22 +83,24 @@ Column {
       + "router it is on."
   }
 
-  // What the instruments line says when folded shut. A count is worth more
-  // than the word "instruments" on its own, so the collapsed state still
-  // carries the fact most worth knowing: how many are feeding the score.
-  readonly property string instrumentSummary: {
+  // The bench's counts, behind the heading's (i): how many feed the score,
+  // wait in reserve, or are set aside for losing probes. The face says only
+  // what a person reads, "Internet probes".
+  readonly property string instrumentTip: {
     var ins = panel.live && panel.live.instruments ? panel.live.instruments : []
-    if (!ins.length) return "NOT YET MEASURED"
+    var why = "Two probes feed the score at a time, re-ranked every five minutes on loss "
+      + "and tail stability: one bad target cannot poison the number."
+    if (!ins.length) return "Not measured yet.\n\n" + why
     var scored = 0, quarantined = 0
     for (var i = 0; i < ins.length; i++) {
       if (ins[i].active) scored++
       else if (ins[i].quarantined) quarantined++
     }
-    var parts = [scored + " SCORED"]
+    var parts = [scored + " scored"]
     var standby = ins.length - scored - quarantined
-    if (standby > 0) parts.push(standby + " STANDBY")
-    if (quarantined > 0) parts.push(quarantined + " QUARANTINED")
-    return parts.join(" \u00b7 ")
+    if (standby > 0) parts.push(standby + " on standby")
+    if (quarantined > 0) parts.push(quarantined + " set aside for losses")
+    return parts.join(" \u00b7 ") + "\n\n" + why
   }
 
   // The idle/loaded split over the agent's load window (`lag.load`). Its
@@ -378,11 +380,22 @@ Column {
     StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p50_ms : null) }
     StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.rtt_p95_ms : null) }
 
-    StatName { width: parent.cell; text: "path floor" }
-    StatVal { width: parent.cell; text: tab.ms(parent.s ? parent.s.floor_p50_ms : null) }
-    StatVal { width: parent.cell; text: "\u2014" }
-
-    StatName { width: parent.cell; text: "queueing" }
+    // Queueing is the round trip less the path's floor (the lowest round
+    // trip each path has shown), the floor itself behind the (i).
+    Row {
+      width: parent.cell
+      spacing: Style.space(6)
+      StatName { text: "queueing" }
+      InfoMark {
+        objectName: "queue-info"
+        anchors.verticalCenter: parent.verticalCenter
+        dimColor: tab.panel.dim
+        hotColor: tab.panel.fg
+        tip: "The round trip less the path's floor, the lowest round trip each path has "
+          + "shown (" + tab.ms(tab.sockets ? tab.sockets.floor_p50_ms : null) + " typical): "
+          + "the delay left once distance is taken out."
+      }
+    }
     StatVal {
       width: parent.cell
       text: tab.ms(parent.s ? parent.s.queue_p50_ms : null)
@@ -419,12 +432,19 @@ Column {
     Text {
       id: instHeader
       textFormat: Text.PlainText
-      text: "INSTRUMENTS \u00b7 " + (tab.panel.instrumentsExpanded
-        ? "WHAT MEASURES THE INTERNET LEG" : tab.instrumentSummary)
+      text: "INTERNET PROBES"
       color: instHover.hovered ? tab.panel.fg : tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
       font.letterSpacing: 1
+    }
+    InfoMark {
+      objectName: "probes-info"
+      x: instHeader.implicitWidth + Style.space(8)
+      anchors.verticalCenter: instHeader.verticalCenter
+      tip: tab.instrumentTip
+      dimColor: tab.panel.dim
+      hotColor: tab.panel.fg
     }
 
     Text {
@@ -514,18 +534,6 @@ Column {
     }
   }
 
-  Text {
-    textFormat: Text.PlainText
-    visible: tab.panel.instrumentsExpanded
-    width: parent.width
-    text: "Two instruments feed the score at a time, re-ranked every five "
-      + "minutes on loss and tail stability \u2014 one bad anchor cannot "
-      + "poison the number."
-    color: tab.panel.dim
-    font.family: tab.panel.fontFamily
-    font.pixelSize: Style.font.caption
-    wrapMode: Text.WordWrap
-  }
 
   // ---- under load, from the traffic you were already sending -------------
   // This needs no test: every probe carries whether the link was busy when

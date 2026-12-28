@@ -100,6 +100,9 @@ Item {
   // "2 probes live" here once — permanent height for a once-read fact.
   function benchTip() {
     var lines = []
+    // Your address out there, masked, behind the (i): never on the face,
+    // where a screenshot of the Overview would carry it.
+    if (wanIp && wanIp.address) lines.push("Your address: " + maskedIp(wanIp))
     for (var i = 0; i < seated.length; i++) {
       var ins = seated[i]
       lines.push(ins.kind + " \u00b7 " + ins.target
@@ -460,21 +463,25 @@ Item {
       label: "EXIT"
     }
     Node {
+      id: inetNode
       icon: "󰖟"   // nf-md-web
       title: "Internet"
-      // Your address out there, not the probe target: with a bench of
-      // instruments there is no single anchor to name, and naming one
-      // read as "this monitors Cloudflare". Masked — screenshots end up
-      // on forums; tap to reveal, never persisted.
-      detail: (root.wanIp ? root.maskedIp(root.wanIp) : "")
-        + (root.seated.length > 0 ? "  󰋽" : "")
+      // Only the (i) on the face: your address out there (masked) and the
+      // probes that measured the leg are in its tooltip, and a tap opens
+      // the detail, which is the one place the whole address shows; never
+      // persisted. Not the probe target: with a bench of instruments there
+      // is no single anchor to name, and naming one read as "this
+      // monitors Cloudflare".
+      readonly property bool hasTip: !!(root.wanIp && root.wanIp.address) || root.seated.length > 0
+      detail: hasTip ? "󰋽" : ""   // nf-md-information_outline
 
       TapHandler {
         onTapped: if (root.panel) root.panel.wanDetailOpen = !root.panel.wanDetailOpen
       }
       HoverHandler { id: inetHover }
       PanelToolTip {
-        visible: inetHover.hovered && root.seated.length > 0
+        visible: inetHover.hovered && inetNode.hasTip
+        width: Math.min(implicitWidth, Style.space(360))
         text: root.benchTip()
       }
     }

@@ -328,7 +328,7 @@ const bar = code("BarWidget.qml");
     "the slot is freed by the process's exit, or by a start that never happened");
   check(/onRunningChanged: if \(!running && !speedVerify\.exitedSeen\) root\.speedVerifyEnded\(-1\)/.test(panel)
     && /gen: speedVerify\.gen, nowGen: root\.readGen/.test(panel), "the saved choice's answer: its own source, or none");
-  check(/Agent\.speedReset\(root\.speedGate\)\s*if \(speedAsk\.running\) speedAsk\.running = false\s*if \(speedVerify\.running\) speedVerify\.running = false/.test(panel)
+  check(/Agent\.speedReset\(root\.speedGate\)\s*root\.barAsk = \{ on: false, answer: "", checkOk: null \}\s*if \(speedAsk\.running\) speedAsk\.running = false\s*if \(speedVerify\.running\) speedVerify\.running = false/.test(panel)
     && !/speedAsking = false/.test(panel),
     "a new source stops what runs, keeps its slot until it exits, and forgets what was armed");
   check(/onSpeedFreeChanged: \{ root\.speedGate\.armedAt = 0; root\.speedSync\(\) \}/.test(panel), "an armed press belongs to the cost it was armed under");

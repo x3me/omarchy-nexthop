@@ -22,7 +22,7 @@ function extract(name, text = src) {
 }
 
 // The QML reaches agent.js as `Agent.`; here it is an object of the same name.
-const Agent = new Function(agentSrc + "\nreturn {linkKind: linkKind};")();
+const Agent = new Function(agentSrc + "\nreturn {linkKind: linkKind, awayWords: awayWords, awayFolds: awayFolds, sourceName: sourceName};")();
 
 function equal(actual, expected, label) {
   const got = JSON.stringify(actual);
@@ -30,13 +30,14 @@ function equal(actual, expected, label) {
   if (got !== want) throw new Error(label + ": " + got + " != " + want);
 }
 
-const Fold = new Function("Agent", "episodeGapS",
+const tab = { panel: { source: "engine" } };
+const Fold = new Function("Agent", "episodeGapS", "tab",
   extract("groupable") + "\n" + extract("foldEvents") + "\n"
   + extract("roamTargets") + "\n" + extract("kickSources") + "\n"
   + extract("lowestRate") + "\n" + extract("describe") + "\n"
   + extract("describeEpisode")
   + "\nreturn {foldEvents: foldEvents, roamTargets: roamTargets, kickSources: kickSources,"
-  + " describeEpisode: describeEpisode};")(Agent, 600);
+  + " describeEpisode: describeEpisode, describe: describe};")(Agent, 600, tab);
 
 const roams = [
   { kind: "roam", ts: 300, ap: { from: "Kitchen", to: "Hallway AP" }, cause: null,
@@ -112,6 +113,32 @@ equal(Link({ ts: 100, ended_ts: 183, end_unseen: false }), "for 1m 23s",
       "link minutes, as the Events tab says them");
 equal(Link({ ts: 100, ended_ts: 3825, end_unseen: false }), "for 1h 2m", "link long");
 equal(Link({ ts: 100, ended_ts: 100 }), "", "link instant");
+
+// The agent's own short absences fold into nothing; longer ones, and a
+// sleep, are said in a person's words naming what measures (0.3.2).
+{
+  const away = (detail, ts, ended, extra) => Object.assign({ kind: "away", detail, ts, ended_ts: ended, open: false, end_unseen: false, severity: "ok", leg: "" }, extra || {});
+  equal(Agent.awayFolds(away("the agent was being stopped", 100, 101)), true, "a shell restart's stop, 1 s: folded");
+  equal(Agent.awayFolds(away("the agent was not running", 100, 159)), true, "not running for 59 s: folded");
+  equal(Agent.awayFolds(away("the agent was not running", 100, 160)), false, "60 s: kept");
+  equal(Agent.awayFolds(away("the agent was not running", 100, 5265)), false, "an hour and a half: kept");
+  equal(Agent.awayFolds(away("the agent was being stopped", 100, null, { open: true })), false, "still open: kept");
+  equal(Agent.awayFolds(away("the agent was being stopped", 100, 101, { end_unseen: true })), false, "an end nobody saw: kept");
+  equal(Agent.awayFolds(away("the machine was going to sleep", 100, 110)), false, "a short sleep: kept");
+  equal(Agent.awayFolds({ kind: "outage", detail: "the agent was being stopped", ts: 1, ended_ts: 2 }), false, "only away events fold");
+  equal(Fold.describe(away("the agent was not running", 100, 5265)), "Not measuring: Nexthop's engine was not running", "kept, in words, naming the engine");
+  equal(Fold.describe(away("the agent was being stopped", 100, 400)), "Not measuring: Nexthop's engine was stopped", "a long stop");
+  equal(Fold.describe(away("the machine was going to sleep", 100, 400)), "Not measuring: the computer was asleep", "a sleep");
+  equal(Fold.describe(away("the machine was shutting down", 100, 400)), "Not measuring: the computer was off", "a shutdown");
+  tab.panel.source = "hopsense";
+  equal(Fold.describe(away("the agent was being stopped", 100, 400)), "Not measuring: HopSense was stopped", "naming HopSense when it measures");
+  tab.panel.source = "engine";
+  equal(Fold.describe(away("the agent announced a stop and did not stop", 100, 100)), "The agent announced a stop and did not stop",
+    "any other away sentence is the agent's own, as before");
+  const evSrc = src.replace(/^\s*\/\/.*$/gm, "");
+  if (!/\.filter\(function \(e\) \{ return !Agent\.awayFolds\(e\) \}\)\.reverse\(\)/.test(evSrc))
+    throw new Error("the list does not leave the short absences out");
+}
 
 // The week's day names: a Repeater's delegate has no parent while it is
 // made, so the row's width is read by its id (0.3.0 read `parent.width`

@@ -53,8 +53,11 @@ Column {
 
   // Newest first. The agent lists a window's events oldest first, at most
   // the newest 1,000, and counts the older ones it left out.
+  // The agent's own short absences (a restart of its program under a
+  // minute, as every shell restart is) are left out: agent.js awayFolds.
   readonly property var events: panel.eventsData && Agent.isList(panel.eventsData.events)
-    ? Array.prototype.slice.call(panel.eventsData.events).reverse() : []
+    ? Array.prototype.slice.call(panel.eventsData.events).filter(function (e) { return !Agent.awayFolds(e) }).reverse()
+    : []
   readonly property int leftOut: panel.eventsData && typeof panel.eventsData.left_out === "number"
     ? panel.eventsData.left_out : 0
 
@@ -187,6 +190,10 @@ Column {
     if (e.kind === "outage" && e.leg === "tunnel")
       return "No connection through the VPN. The router still answered, so "
         + "the tunnel or its server was silent — not evidence about your ISP."
+    // A time nothing was measured, in a person's words, naming what
+    // measures (agent.js awayWords).
+    var away = Agent.awayWords(e, Agent.sourceName(tab.panel.source))
+    if (away !== "") return away
     // The agent's lifecycle sentences start in lower case ("installed
     // 0.1.96 unattended"); a row of this list starts as a sentence.
     var t = String(e.detail || e.kind || "")

@@ -326,19 +326,33 @@ Column {
     }
   }
 
-  // The honest part: one more setting exists, and this panel is not the
-  // place to build a picker for it.
+  // What the bar shows, the widget's own setting (displayMode), written to
+  // its entry by the shell's own IPC (Panel's setBarShows: setBarWidget,
+  // one key, checked for the shell's "ok"). Where the shell cannot take it,
+  // the sentence says where it lives instead.
+  Row_ {
+    label: "Bar shows"
+    detail: tab.panel.barShowsState === "failed"
+      ? "Not saved: " + tab.panel.barShowsWhy
+      : "Score, lag or just the icon. Applies at once."
+    ButtonGroup {
+      objectName: "bar-shows"
+      options: [{ value: "Index", label: "Score" }, { value: "Lag", label: "Lag" },
+                { value: "Icon only", label: "Icon" }]
+      value: String(tab.panel.settingOf("displayMode", "Index"))
+      foreground: tab.panel.fg
+      fontSize: Style.font.bodySmall
+      focusable: false
+      onChanged: function (v) { tab.panel.setBarShows(v) }
+    }
+  }
   Text {
     textFormat: Text.PlainText
+    visible: tab.panel.barShowsState === "failed"
     width: parent.width
     wrapMode: Text.WordWrap
-    text: tab.panel.canWrite
-      ? "What the bar shows (displayMode: Index, Lag or Icon only) lives on "
-        + "this widget's entry in ~/.config/omarchy/shell.json, and applies "
-        + "without a restart."
-      : "This shell cannot write widget settings back, so the switch above is "
-        + "read-only. Edit this widget's entry in ~/.config/omarchy/shell.json "
-        + "instead; changes apply without a restart."
+    text: "It is the displayMode key (Index, Lag or Icon only) on this widget's entry "
+      + "in ~/.config/omarchy/shell.json, and applies without a restart."
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.caption

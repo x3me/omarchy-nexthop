@@ -129,6 +129,7 @@ Panel {
     // its answer never said (the agent runs a check it took either way), but
     // its slot kept until it has exited; nothing armed survives.
     Agent.speedReset(root.speedGate)
+    root.barAsk = { on: false, answer: "", checkOk: null }
     if (speedAsk.running) speedAsk.running = false
     if (speedVerify.running) speedVerify.running = false
     root.meteredWanted = ""
@@ -151,6 +152,11 @@ Panel {
   readonly property string netState: hostWidget ? hostWidget.netState : "no-agent"
 
   readonly property var recentPoints: Agent.recentPoints(recent)
+  // The index as the header shows it: none while stale, or while the agent
+  // has not yet scored a minute (BarWidget's measuring).
+  readonly property bool measuring: !!(hostWidget && hostWidget.measuring === true)
+  readonly property var shownIndex: agentReady && !stale && !measuring && typeof live.index === "number"
+    ? live.index : null
 
   // ---- what the stream should carry ------------------------------------------
   readonly property var tabNames: ["Overview", "Latency", "Speed", "Wi-Fi",
@@ -222,6 +228,55 @@ Panel {
     for (var k in s) if (k !== "id") entry[k] = s[k]
     for (var n in next) entry[n] = next[n]
     root.bar.shell.updateEntryInline(id, entry)
+  }
+
+  // ---- what the bar shows ----------------------------------------------------------
+  //
+  // The widget's displayMode, written by the shell's own IPC: `omarchy-shell
+  // shell setBarWidget <id> displayMode <json> {}`, which sets that one key
+  // on this widget's entry and answers "ok" (else what went wrong). The
+  // value is a JSON string, never a list (the IPC reads a bracketed
+  // argument as several). Shown at once through the overlay; a write the
+  // shell refused takes the overlay back and says why.
+  readonly property var barShowsModes: ["Index", "Lag", "Icon only"]
+  property string barShowsState: ""   // "" | saving | failed
+  property string barShowsWhy: ""
+  function setBarShows(mode) {
+    if (root.barShowsModes.indexOf(mode) < 0 || barShowsProc.running) return
+    if (mode === String(root.settingOf("displayMode", "Index"))) return
+    var next = {}
+    for (var o in root.settingsOverlay) next[o] = root.settingsOverlay[o]
+    next.displayMode = mode
+    root.settingsOverlay = next
+    root.barShowsState = "saving"
+    root.barShowsWhy = ""
+    barShowsProc.out = ""
+    barShowsProc.exitedSeen = false
+    barShowsProc.command = ["omarchy-shell", "shell", "setBarWidget", "io.github.x3me.nexthop",
+                            "displayMode", JSON.stringify(mode), "{}"]
+    barShowsProc.running = true
+  }
+  function barShowsEnded(code) {
+    var said = String(barShowsProc.out || "").trim()
+    barShowsProc.out = ""
+    if (code === 0 && said === "ok") { root.barShowsState = ""; return }
+    var next = {}
+    for (var o in root.settingsOverlay) if (o !== "displayMode") next[o] = root.settingsOverlay[o]
+    root.settingsOverlay = next
+    root.barShowsState = "failed"
+    root.barShowsWhy = said !== "" && said.length < 120 ? said : "the shell did not take it"
+  }
+  Process {
+    id: barShowsProc
+    property string out: ""
+    property bool exitedSeen: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: barShowsProc.out = text
+    }
+    onExited: function (code, status) { barShowsProc.exitedSeen = true; root.barShowsEnded(code) }
+    // No omarchy-shell to start: no exit comes.
+    onRunningChanged: if (!running && !barShowsProc.exitedSeen) root.barShowsEnded(-1)
   }
 
   // ---- reading the history ---------------------------------------------------------
@@ -648,6 +703,19 @@ Panel {
   }
   function middleClick() { root.speedCheck(true) }
 
+  // The middle click's own check, which opens no panel: the bar shows a
+  // small mark while it runs and, for BAR_MARK_MS after, whether it was
+  // done or failed (agent.js barMarkOf, from the call's answer and
+  // live.speed). Only a check the bar asked for, never one the panel's
+  // button or the agent's schedule ran.
+  property var barAsk: ({ on: false, answer: "", checkOk: null })
+  readonly property string barMark: Agent.barMarkOf(barAsk, speed)
+  onBarMarkChanged: {
+    if (barMark === "done" || barMark === "failed") barMarkClear.restart()
+    else barMarkClear.stop()
+  }
+  Timer { id: barMarkClear; interval: Agent.BAR_MARK_MS; onTriggered: root.barAsk = { on: false, answer: "", checkOk: null } }
+
   // The saved choice, from the source itself: `metered_checks off` or not.
   Process {
     id: speedVerify
@@ -704,6 +772,9 @@ Panel {
       speedAsk.write(Agent.speedAskLines(Agent.UI_RELEASE))
       // The end of its input is what ends the server, once it has answered.
       speedAsk.stdinEnabled = false
+      // A check the bar's middle click asked for on one press: marked there.
+      if (root.speedGate.fromBar && !root.speedGate.confirmed)
+        root.barAsk = { on: true, answer: "", checkOk: null }
     }
     onExited: function (code, status) {
       speedAsk.exitedSeen = true
@@ -715,8 +786,12 @@ Panel {
     var said = Agent.speedEnded(root.speedGate, speedAsk.gen)
     var out = speedAsk.out
     speedAsk.out = ""
+    var ans = failedToStart ? null : Agent.speedAnswer(out)
+    if (root.barAsk.on && root.barAsk.answer === "")
+      root.barAsk = said ? { on: true, answer: ans ? ans.result : "error", checkOk: ans ? ans.checkOk : null }
+        : { on: false, answer: "", checkOk: null }
     if (said) {
-      root.speedSaid = Agent.speedWords(failedToStart ? null : Agent.speedAnswer(out))
+      root.speedSaid = Agent.speedWords(ans)
       if (root.speedSaid !== "") speedSaidReset.restart()
       root.requestTests()
     }
@@ -903,10 +978,8 @@ Panel {
             Text {
               textFormat: Text.PlainText
               // The bar entry's glyph, from the same function (barstate.js).
-              text: BarState.stateGlyph(root.netState,
-                root.agentReady && !root.stale && typeof root.live.index === "number"
-                  ? root.live.index : null)
-              color: root.bandColor(root.agentReady && !root.stale ? root.live.index : null)
+              text: BarState.stateGlyph(root.netState, root.shownIndex)
+              color: root.bandColor(root.shownIndex)
               font.family: root.fontFamily
               font.pixelSize: Style.fontPx(1.6)
               anchors.verticalCenter: parent.verticalCenter
@@ -969,6 +1042,9 @@ Panel {
                     // Queueing answers the second, and only earns a word
                     // here when it has one to say — clear adds nothing, so
                     // the common case costs no space at all.
+                    // Until the agent has scored a minute (BarWidget's
+                    // measuring), the index rests on a window still filling.
+                    if (root.measuring) return "MEASURING\u2026"
                     var band = String(l.band || "").toUpperCase()
                     return band + root.pressureSuffix
                   }
@@ -1036,9 +1112,8 @@ Panel {
               id: indexText
               textFormat: Text.PlainText
               anchors.right: parent.right
-              text: root.agentReady && !root.stale && typeof root.live.index === "number"
-                ? String(root.live.index) : "--"
-              color: root.bandColor(root.agentReady && !root.stale ? root.live.index : null)
+              text: root.shownIndex !== null ? String(root.shownIndex) : "--"
+              color: root.bandColor(root.shownIndex)
               font.family: root.fontFamily
               font.pixelSize: Style.fontPx(2.4)
               font.weight: Font.Bold

@@ -85,6 +85,7 @@ BarWidget {
     root.agentStatus = ""
     root.failures = 0
     root.hsLooked = false
+    root.resetScored()
     root.restartStream()
   }
 
@@ -393,8 +394,58 @@ BarWidget {
   // ---- derived -------------------------------------------------------------
   readonly property string displayMode: setting("displayMode", "Index")
   readonly property string netState: Agent.netState(live, stale)
-  readonly property var index: netState !== "no-agent" && typeof live.index === "number"
+  readonly property var rawIndex: netState !== "no-agent" && typeof live.index === "number"
     ? live.index : null
+  // The index is shown once the agent has scored a minute lately (agent.js
+  // scoredMinute); until then "measuring…", and the gauge's colour and
+  // glyph stay neutral rather than jump with a window still filling (100,
+  // 86, 100 in a first install's first minute).
+  readonly property bool measuring: rawIndex !== null && !scoredKnown
+  readonly property var index: measuring ? null : rawIndex
+
+  // ---- has the agent scored a minute? ----------------------------------------------
+  // Asked of the agent's history (`query --window 1h --resolution minute`)
+  // once a source's reading begins, and again every SCORED_LOOK_MS while it
+  // has not, at most SCORED_LOOKS times; an answer that cannot be read, or
+  // the last look, shows the index, as before 0.3.2. Per source: a new
+  // source asks again.
+  property bool scoredKnown: false
+  property int scoredLooks: 0
+  function resetScored() {
+    root.scoredKnown = false
+    root.scoredLooks = 0
+    scoredRetry.stop()
+    if (scoredLook.running) scoredLook.running = false
+  }
+  function lookForScored() {
+    if (root.scoredKnown || scoredLook.running || root.source === "") return
+    root.scoredLooks += 1
+    scoredLook.gen = root.readGen
+    scoredLook.out = ""
+    scoredLook.command = root.agentCommand(["query", "--v", "1", "--window", "1h", "--resolution", "minute"])
+    scoredLook.running = true
+  }
+  onRawIndexChanged: if (root.rawIndex !== null && !root.scoredKnown && !scoredRetry.running) root.lookForScored()
+  Timer { id: scoredRetry; interval: Agent.SCORED_LOOK_MS; onTriggered: root.lookForScored() }
+  Process {
+    id: scoredLook
+    property int gen: -1
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: scoredLook.out = text
+    }
+    onExited: function (code, status) {
+      if (scoredLook.gen !== root.readGen) return
+      var doc = code === 0 ? Agent.parseDoc(scoredLook.out) : null
+      scoredLook.out = ""
+      if (!doc || Agent.scoredMinute(doc) || root.scoredLooks >= Agent.SCORED_LOOKS) {
+        root.scoredKnown = true
+        return
+      }
+      scoredRetry.restart()
+    }
+  }
   // `typical_ms`, not `now_ms`: the same p75 fold, but withheld when the
   // whole window was lost, where `now_ms` keeps the anchor Responsiveness
   // scores against. The Overview reads it for the same reason.
@@ -473,10 +524,22 @@ BarWidget {
     if (displayMode === "Icon only") return ""
     if (displayMode === "Lag")
       return lagNow !== null ? Math.round(lagNow) + "ms" : "--"
+    if (measuring) return "measuring\u2026"
     return index !== null ? String(index) : "--"
   }
 
-  readonly property string barText: barLabel === "" ? glyph : glyph + " " + barLabel
+  // The middle click's check, marked beside the figure while it runs and
+  // for a few seconds after (Panel's barMark): no panel opens for it.
+  readonly property string checkMark: panelLoader.item ? String(panelLoader.item.barMark || "") : ""
+  readonly property string checkGlyph: {
+    if (checkMark === "running") return "󰔟"   // nf-md-timer_sand
+    if (checkMark === "done") return "󰄬"   // nf-md-check
+    if (checkMark === "failed") return "󰀦"   // nf-md-alert
+    return ""
+  }
+  readonly property string shownLabel: checkGlyph === "" ? barLabel
+    : (barLabel === "" ? checkGlyph : barLabel + " " + checkGlyph)
+  readonly property string barText: shownLabel === "" ? glyph : glyph + " " + shownLabel
 
   // ---- panel wiring (same shape contract as weather / vitals) --------------
   function injectPanel() {
@@ -548,7 +611,7 @@ BarWidget {
     id: labelWidth
     font.family: button.fontFamily
     font.pixelSize: button.fontSize
-    text: root.barLabel
+    text: root.shownLabel
   }
 
   // Whether this shell's BarIconButton has a label slot (4.5 on). Read once
@@ -558,7 +621,7 @@ BarWidget {
   Binding {
     target: button
     property: "labelText"
-    value: button.splitLabel ? root.barLabel : ""
+    value: button.splitLabel ? root.shownLabel : ""
     when: root.hasLabelSlot
   }
 
@@ -582,7 +645,7 @@ BarWidget {
       if (!splitLabel)
         return Math.max(Style.bar.iconSlot,
                         Math.ceil(textWidth.advanceWidth) + Style.space(10))
-      if (root.barLabel === "") return Style.bar.iconSlot
+      if (root.shownLabel === "") return Style.bar.iconSlot
       return Math.max(Style.bar.iconSlot,
                       canvasSize + Style.space(4)
                       + Math.ceil(labelWidth.advanceWidth) + Style.space(10))
@@ -596,7 +659,8 @@ BarWidget {
       if (root.stale) return "Nexthop: no data for " + root.staleForS + " s"
       var l = root.live
       var name = (l.link && l.link.ssid) || (l.route && l.route.iface) || ""
-      var parts = [name, (typeof l.index === "number" ? l.index + " " + (l.band || "") : "")]
+      var parts = [name, root.measuring ? "measuring\u2026"
+        : (typeof l.index === "number" ? l.index + " " + (l.band || "") : "")]
       if (root.netState === "dns-failing")
         parts.push("Name lookups failing: most websites won't open")
       else if (BarState.knownState(root.netState) === false || root.netState === "blocked"
@@ -608,6 +672,9 @@ BarWidget {
         parts.push("local " + legs.local.p50_ms + " ms · "
                    + (l.vpn ? "tunnel " : "wan ") + legs.wan.p50_ms + " ms")
       if (l.vpn) parts.push("via VPN " + l.vpn.iface)
+      if (root.checkMark === "running") parts.push("Speed check running")
+      else if (root.checkMark === "done") parts.push("Speed check done")
+      else if (root.checkMark === "failed") parts.push("Speed check failed: the panel says why")
       return parts.filter(function(p) { return p && p.length }).join("\n")
     }
 

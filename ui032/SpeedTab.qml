@@ -221,7 +221,7 @@ Column {
     Text {
       id: historyLabel
       textFormat: Text.PlainText
-      text: "SPEED CHECKS · FEED YOUR SCORE"
+      text: "SPEED CHECKS"
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
@@ -237,10 +237,21 @@ Column {
     }
   }
 
+  // Each check's pair of bars, each carrying its figure in Mbps above it:
+  // both where the slot has room, the download's alone where it has room
+  // for one, and none where the checks are too many to label (then the
+  // pair's hover says both, with its time).
   Item {
     width: parent.width
-    height: Style.space(80)
+    height: Style.space(80) + figureMetrics.height
     visible: tab.contentTests.length > 0
+
+    TextMetrics {
+      id: figureMetrics
+      font.family: tab.panel.fontFamily
+      font.pixelSize: Style.fontPx(0.75)
+      text: "888"
+    }
 
     Rectangle {
       anchors.bottom: parent.bottom
@@ -262,29 +273,75 @@ Column {
           required property var modelData
           width: parent.slot
           height: parent.height
+          // The bars' own height: the slot less a line for the figures.
+          readonly property real plot: height - figureMetrics.height
+          readonly property string downFig: Agent.mbpsFigure(modelData.down_mbps)
+          readonly property string upFig: Agent.mbpsFigure(modelData.up_mbps)
+          readonly property real downW: Math.min(Style.space(22), barSlot.width * 0.4)
+          readonly property real upW: Math.min(Style.space(12), barSlot.width * 0.25)
+          // Room for each figure: its own width, within the slot.
+          readonly property bool bothFit: downLabel.implicitWidth + upLabel.implicitWidth + Style.space(4) <= barSlot.width
+          readonly property bool downFits: downLabel.implicitWidth <= barSlot.width
+
+          HoverHandler { id: barHover }
+          PanelToolTip {
+            visible: barHover.hovered
+            text: (barSlot.downFig !== "" ? barSlot.downFig : "--") + " down \u00b7 "
+              + (barSlot.upFig !== "" ? barSlot.upFig : "--") + " up Mbps \u00b7 "
+              + Agent.hhmm(barSlot.modelData.ts)
+          }
 
           // The pair sits centered in its slot with capped widths, so a
           // panel with two checks still reads as two paired results, not
           // four unrelated bars.
           Row {
+            id: pair
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: Style.space(3)
 
             Rectangle {
+              id: downBar
               anchors.bottom: parent.bottom
-              width: Math.min(Style.space(22), barSlot.width * 0.4)
-              height: Math.max(2, barSlot.height *
+              width: barSlot.downW
+              height: Math.max(2, barSlot.plot *
                 (barSlot.modelData.down_mbps || 0) / tab.bestRate)
               color: Commons.Color.accent
             }
             Rectangle {
+              id: upBar
               anchors.bottom: parent.bottom
-              width: Math.min(Style.space(12), barSlot.width * 0.25)
-              height: Math.max(2, barSlot.height *
+              width: barSlot.upW
+              height: Math.max(2, barSlot.plot *
                 (barSlot.modelData.up_mbps || 0) / tab.bestRate)
               color: tab.panel.warnTone
             }
+          }
+          Text {
+            id: downLabel
+            objectName: "check-down-figure"
+            visible: barSlot.downFig !== "" && barSlot.downFits
+            textFormat: Text.PlainText
+            text: barSlot.downFig
+            color: Commons.Color.accent
+            font: figureMetrics.font
+            y: barSlot.height - downBar.height - implicitHeight
+            x: barSlot.bothFit
+              ? pair.x + downBar.width / 2 - implicitWidth / 2
+              : (barSlot.width - implicitWidth) / 2
+          }
+          Text {
+            id: upLabel
+            objectName: "check-up-figure"
+            visible: barSlot.upFig !== "" && barSlot.bothFit
+            textFormat: Text.PlainText
+            text: barSlot.upFig
+            color: tab.panel.warnTone
+            font: figureMetrics.font
+            y: barSlot.height - upBar.height - implicitHeight
+            x: Math.min(barSlot.width - implicitWidth,
+              Math.max(downLabel.x + downLabel.implicitWidth + Style.space(4),
+                       pair.x + downBar.width + pair.spacing + upBar.width / 2 - implicitWidth / 2))
           }
         }
       }

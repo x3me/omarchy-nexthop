@@ -32,21 +32,11 @@ Column {
     return "for " + Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
-  // "29 of 48 M": failed sends out of the frames sent since association;
-  // the bare count where the driver gives no frames-sent figure (the note
+  // The frames the radio gave up on, as a share of those it sent since
+  // this connection began ("0 %", "< 0.01 %"): agent.js lostWords. The
+  // bare count where the driver gives no frames-sent figure (the note
   // under the row says so).
-  function failedWords(st) {
-    if (!st || typeof st.tx_failed !== "number") return "--"
-    if (typeof st.tx_packets !== "number" || st.tx_packets <= 0) return String(st.tx_failed)
-    return st.tx_failed + " of " + compactCount(st.tx_packets)
-  }
-  function compactCount(n) {
-    function short(v) { return v < 10 ? (Math.round(v * 10) / 10).toString() : Math.round(v).toString() }
-    if (n >= 1e9) return short(n / 1e9) + " G"
-    if (n >= 1e6) return short(n / 1e6) + " M"
-    if (n >= 1e3) return short(n / 1e3) + " K"
-    return String(n)
-  }
+  function failedWords(st) { return Agent.lostWords(st).display }
   readonly property bool failedBare: !!station && typeof station.tx_failed === "number"
     && !(typeof station.tx_packets === "number" && station.tx_packets > 0)
 
@@ -552,12 +542,12 @@ Column {
         frac: typeof parent.retryPct === "number" ? parent.retryPct / 10 : 0
         bad: typeof parent.retryPct === "number" && parent.retryPct > 5
       }
-      // Failed sends as a share of the frames sent, plain: no threshold
-      // for it has been measured (the amber at more than 10, on a count
-      // since association, called 29 of 48 million frames a warning).
+      // Frames lost as a share of the frames sent, plain: no threshold for
+      // it has been measured (the amber at more than 10, on a count since
+      // association, called 29 of 48 million frames a warning).
       AirStat {
         width: parent.cell
-        label: "TX FAILED"
+        label: "FRAMES LOST"
         judged: false
         display: tab.failedWords(tab.station)
       }
@@ -575,9 +565,10 @@ Column {
     Text {
       textFormat: Text.PlainText
       width: parent.width
-      text: "Counters since association. Retries mean a noisy channel; failures mean "
-        + "frames given up on; beacon loss means the router's heartbeat went missing."
-        + (tab.failedBare ? " This driver counts no frames sent, so failures are a bare count." : "")
+      text: "Since this connection began. Retries mean a noisy channel; frames lost "
+        + "were sent, retried and never acknowledged; beacon loss means the router's "
+        + "heartbeat went missing."
+        + (tab.failedBare ? " This driver counts no frames sent, so frames lost is a bare count." : "")
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption
