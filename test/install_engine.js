@@ -532,6 +532,27 @@ for (const from of [1, 2]) {
   r = ag(["stream", "--v", "1", "live"]);
   check(fix.code === 0 && r.status === 0 && /ran stream/.test(ran()), "repaired: the stream runs again",
     describe(fix) + " / " + r.status + " " + r.stderr);
+  // current switched to another build while this call was hashing (an
+  // install's rename landing in between): the file checked is the one run,
+  // never whatever the link names by then.
+  {
+    const swapBin = path.join(root, "swap-bin-" + n);
+    fs.mkdirSync(swapBin);
+    const otherDir = path.join(eroot(h), "versions", `${V}-${other.sum}`);
+    fs.mkdirSync(otherDir);
+    fs.copyFileSync(other.file, path.join(otherDir, "nexthop-engine"));
+    fs.chmodSync(path.join(otherDir, "nexthop-engine"), 0o755);
+    fs.writeFileSync(path.join(swapBin, "sha256sum"), "#!" + REAL.sh + "\n"
+      + REAL.sha256sum + ' "$@"\nrc=$?\n'
+      + 'ln -s "' + target(V, other.sum) + '" "$SWAP_ROOT/.swap" && mv -f "$SWAP_ROOT/.swap" "$SWAP_ROOT/current"\nexit $rc\n', { mode: 0o755 });
+    fs.rmSync(path.join(path.dirname(f), ".verified"), { force: true });
+    const sw = spawnSync(REAL.sh, [AGENT, "engine", "--version"],
+      { env: { PATH: swapBin + ":" + tools, HOME: h, SWAP_ROOT: eroot(h) }, encoding: "utf8" });
+    check(sw.status === 0 && sw.stdout.trim() === "Nexthop 0.1.97 (protocol 1, spec 1.3.5)" && link(h, "current") === target(V, other.sum),
+      "current switched during the check: the build checked is the one run", sw.status + " " + sw.stdout + sw.stderr);
+    fs.unlinkSync(path.join(eroot(h), "current"));
+    fs.symlinkSync(target("0.1.97", older.sum), path.join(eroot(h), "current"));
+  }
   // A folder with no digest in its name: nothing to check against.
   const mine = path.join(eroot(h), "versions", "mine");
   fs.mkdirSync(mine);
