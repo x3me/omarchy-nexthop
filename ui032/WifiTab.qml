@@ -158,7 +158,10 @@ Column {
             width: parent.width * (dbm === null || dbm === undefined
               ? 0 : Math.max(0, Math.min(1, (dbm + 90) / 60)))
             color: parent.parent.parent.tone
-            Behavior on width { NumberAnimation { duration: 300 } }
+            // No easing: the reading changes every two seconds, and each
+            // 300 ms ease had the shell draw the panel's full-screen layer
+            // frame by frame, which made this tab the costliest open
+            // (1.1 % of a core on a 3840x2160 screen in 0.3.1).
           }
           // The marginal mark at -67 dBm, where video calls start to suffer.
           Rectangle {

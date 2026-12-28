@@ -71,6 +71,8 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
     && /function failedWords\(st\) \{ return Agent\.lostWords\(st\)\.display \}/.test(wifi),
     "the tile is Frames lost, a share, never \"0 of 547 K\"");
   check(/frames lost "\s*\+ "were sent, retried and never acknowledged/.test(wifi), "the note says what it counts");
+  check(!/Behavior on|NumberAnimation|SequentialAnimation/.test(wifi),
+    "nothing on the Wi-Fi tab animates: an ease every two seconds made it the costliest tab open");
 }
 
 // ---- 5. Overview ----------------------------------------------------------------------------
