@@ -388,6 +388,7 @@ Column {
       StatName { text: "queueing" }
       InfoMark {
         objectName: "queue-info"
+        bounds: tab.panel.contentArea
         anchors.verticalCenter: parent.verticalCenter
         dimColor: tab.panel.dim
         hotColor: tab.panel.fg
@@ -440,6 +441,7 @@ Column {
     }
     InfoMark {
       objectName: "probes-info"
+      bounds: tab.panel.contentArea
       x: instHeader.implicitWidth + Style.space(8)
       anchors.verticalCenter: instHeader.verticalCenter
       tip: tab.instrumentTip

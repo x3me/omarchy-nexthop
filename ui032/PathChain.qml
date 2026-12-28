@@ -480,8 +480,17 @@ Item {
       }
       HoverHandler { id: inetHover }
       PanelToolTip {
+        id: inetTip
         visible: inetHover.hovered && inetNode.hasTip
         width: Math.min(implicitWidth, Style.space(360))
+        // Inside the panel's content (InfoMark says why).
+        x: {
+          var want = (inetNode.width - inetTip.width) / 2
+          var b = root.panel ? root.panel.contentArea : null
+          if (!b || !inetTip.visible) return want
+          var at = inetNode.mapToItem(b, 0, 0)
+          return Math.max(-at.x, Math.min(b.width - at.x - inetTip.width, want))
+        }
         text: root.benchTip()
       }
     }

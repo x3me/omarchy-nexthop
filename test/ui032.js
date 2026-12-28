@@ -36,6 +36,25 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   check(!/Two instruments feed the score at a time/.test(lat), "the bench's paragraph moved into the (i)");
 }
 
+// An (i)'s tooltip stays inside the panel's content: the panel's layer
+// covers the whole screen, and one centred on an (i) near the panel's edge
+// was drawn over the windows beside it (seen on the Minisforum).
+{
+  const im = code("InfoMark.qml");
+  check(/property Item bounds: null/.test(im)
+    && /var at = mark\.mapToItem\(mark\.bounds, 0, 0\)[\s\S]{0,160}?return Math\.max\(lo, Math\.min\(hi, want\)\)/.test(im)
+    && /var hi = mark\.bounds\.width - at\.x - tipBox\.width/.test(im) && /var lo = -at\.x/.test(im),
+    "InfoMark keeps its tooltip within its bounds");
+  check(/readonly property Item contentArea: bodyColumn/.test(code("Panel.qml")), "the panel names its content");
+  for (const f of UI.files.filter((x) => x.endsWith(".qml") && x !== "InfoMark.qml")) {
+    const c = code(f);
+    const marks = c.match(/InfoMark \{[^}]*\}/g) || [];
+    for (const m of marks) check(/bounds: tab\.panel\.contentArea/.test(m), `${f}: an (i) without its bounds`, m.slice(0, 60));
+  }
+  check(/return Math\.max\(-at\.x, Math\.min\(b\.width - at\.x - inetTip\.width, want\)\)/.test(code("PathChain.qml")),
+    "the Internet node's tooltip too");
+}
+
 // ---- 2. Speed -------------------------------------------------------------------------------
 {
   const sp = code("SpeedTab.qml");

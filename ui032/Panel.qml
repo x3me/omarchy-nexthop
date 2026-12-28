@@ -152,6 +152,9 @@ Panel {
   readonly property string netState: hostWidget ? hostWidget.netState : "no-agent"
 
   readonly property var recentPoints: Agent.recentPoints(recent)
+  // The panel's content, where a tab's (i) keeps its tooltip (InfoMark's
+  // bounds).
+  readonly property Item contentArea: bodyColumn
   // The index as the header shows it: none while stale, or while the agent
   // has not yet scored a minute (BarWidget's measuring).
   readonly property bool measuring: !!(hostWidget && hostWidget.measuring === true)
