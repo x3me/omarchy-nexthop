@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import "agent.js" as Agent
 import "sessionlogic.js" as Logic
@@ -9,18 +10,21 @@ import "sessionlogic.js" as Logic
 // test/session.js); this file only runs what it asks for and tells it
 // what happened:
 // - retire Nexthop 0.2's nexthopd and confirm it gone (bin/nexthop-retire,
-//   exit 0 and nothing `still`), else no engine starts and it is asked
-//   again each minute;
+//   exit 0, nothing `still` and 0.2's own lock free), else no engine starts
+//   and it is asked again each minute;
 // - ask whether HopSense's agent holds its own lock (bin/hopsense-running:
-//   the kernel's table of locks, never a reading a crashed agent leaves);
-//   the source is chosen once from that, and changed only by a press;
+//   the kernel's table of locks, never a reading a crashed agent leaves),
+//   once: the source is chosen from that, and changed only by a press;
 // - run the engine as this shell's direct child, `nexthop-engine run
-//   --headless` through bin/agent, killed with the shell; after an exit 3
-//   ask who holds its lock (bin/engine-orphans: an orphan of an earlier
-//   shell is stopped by identity, one this shell is still closing is waited
-//   for, anything else is named after a few tries and left alone); after an
-//   exit 4 (it gave way to HopSense) or none installed, not again;
-// - while the engine runs, ask about HopSense's lock once a minute.
+//   --headless --with-parent --parent-pid <this shell's pid>` through
+//   bin/agent (which execs it), ended with the shell; after an exit 3 ask
+//   who holds its lock (bin/engine-orphans: an orphan of an earlier shell
+//   is stopped by identity, one this shell is still closing is waited for,
+//   anything else is named after a few tries and left alone); after an
+//   exit 4 (it gave way to HopSense: the engine watches for HopSense
+//   itself, and this file never stops it for that), an exit 5, an engine
+//   that names one of its arguments as unknown, one whose bytes fail their
+//   digest, or none installed, not again until a press.
 // An external HopSense is never signalled.
 //
 // The Service's copy (`supervise`) is the one owner of the source: the bar
@@ -48,6 +52,9 @@ Item {
   property bool retired: false        // nexthopd confirmed gone
   property var retireFacts: null
   property string engineLast: ""      // its last line on stderr
+  property bool engineRejected: false // this run's stderr named one of its arguments as unknown
+  // This shell's own pid, the parent the engine is told to expect.
+  readonly property var runArgs: Agent.engineRunArgs(Quickshell.processId)
   property real startedAt: 0
 
   function publish() {
@@ -64,7 +71,9 @@ Item {
       var a = actions[i]
       if (a.do === "retire") { if (!retire.running) retire.running = true }
       else if (a.do === "probe") { if (!probe.running) probe.running = true }
-      else if (a.do === "start") { if (!engine.running) { root.startedAt = Date.now(); engine.running = true } }
+      else if (a.do === "start") {
+        if (!engine.running) { root.startedAt = Date.now(); root.engineRejected = false; engine.running = true }
+      }
       else if (a.do === "stop") { if (engine.running) engine.running = false }
       else if (a.do === "orphans") { if (!orphans.running) orphans.running = true }
       else if (a.do === "cancel") later.stop()
@@ -123,16 +132,20 @@ Item {
 
   Process {
     id: engine
-    command: ["sh", root.agentBin, "engine"].concat(Agent.ENGINE_RUN_ARGS)
+    command: ["sh", root.agentBin, "engine"].concat(root.runArgs)
     // Read and dropped: a closed pipe would end a program that writes to it.
     stdout: SplitParser { splitMarker: "\n"; onRead: function (line) {} }
     stderr: SplitParser {
       splitMarker: "\n"
-      onRead: function (line) { root.engineLast = String(line || "").slice(0, 300) }
+      onRead: function (line) {
+        root.engineLast = String(line || "").slice(0, 300)
+        if (Agent.flagRejected(line)) root.engineRejected = true
+      }
     }
     onExited: function (code, status) {
+      var rejected = root.engineRejected
       root.act(Logic.onExit(root.st, code, Date.now() - root.startedAt, Date.now(),
-                            Agent.engineExit, Agent.engineBackoff))
+                            function (c) { return Agent.engineExit(c, rejected) }, Agent.engineBackoff))
     }
   }
 
@@ -141,14 +154,6 @@ Item {
     property string what: ""
     repeat: false
     onTriggered: root.act(Logic.onTimer(root.st, later.what, Date.now()))
-  }
-
-  // HopSense's lock asked once a minute while the engine runs.
-  Timer {
-    interval: 60000
-    repeat: true
-    running: root.supervise && root.source === "engine" && root.engineState === "running"
-    onTriggered: root.act(Logic.onTimer(root.st, "probe", Date.now()))
   }
 
   Component.onCompleted: {

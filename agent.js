@@ -339,11 +339,17 @@ function moduleOf(modulesDoc, name) {
  *   unit-stopped     its systemd user unit, turned off just now
  *   unit-off         that unit, found already off
  *   unit-kept        a nexthopd.service that is not this plugin's, left alone
+ *   old-lock free | old-lock held <pid> | old-lock unknown
+ *                    0.2's own lock (nexthopd.lock in its state folder, one
+ *                    a user, whichever checkout runs it): free, held by that
+ *                    pid, or held by something the kernel's table cannot name
  * Facts about now, not about who acted: the shell's service and the bar
- * both run the script at start, and either may find the work done.
+ * both run the script at start, and either may find the work done. With no
+ * `old-lock` line (a helper that could not say), the lock is "unknown".
  */
 function retireFacts(text) {
-    var out = { stopped: 0, still: 0, stillPids: [], elsewhere: 0, unitOff: false, unitKept: false };
+    var out = { stopped: 0, still: 0, stillPids: [], elsewhere: 0, elsewherePids: [], unitOff: false, unitKept: false,
+                oldLock: "unknown", oldLockPid: 0 };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length && i < 256; i++) {
         var w = lines[i].split(" ")[0];
@@ -353,7 +359,16 @@ function retireFacts(text) {
             var p = Number(lines[i].split(" ")[1]);
             if (p > 0 && p < 4194304 && out.stillPids.length < 8) out.stillPids.push(Math.floor(p));
         }
-        else if (w === "elsewhere") out.elsewhere += 1;
+        else if (w === "elsewhere") {
+            out.elsewhere += 1;
+            var q = Number(lines[i].split(" ")[1]);
+            if (q > 0 && q < 4194304 && out.elsewherePids.length < 8) out.elsewherePids.push(Math.floor(q));
+        }
+        else if (w === "old-lock") {
+            var m = /^old-lock (free|unknown|held ([0-9]{1,7}))$/.exec(lines[i].trim());
+            out.oldLock = m ? (m[2] ? "held" : m[1]) : "unknown";
+            out.oldLockPid = m && m[2] ? Number(m[2]) : 0;
+        }
         else if (w === "unit-stopped" || w === "unit-off") out.unitOff = true;
         else if (w === "unit-kept") out.unitKept = true;
     }
@@ -501,7 +516,7 @@ function installWords(outcome) {
         "checksum-mismatch": "The download did not match the engine this Nexthop pins, so it was deleted and nothing changed.",
         "arch-not-supported": "The engine is built for x86_64 and 64-bit ARM Linux, and this computer is neither.",
         "no-curl": "This computer has no curl, which the download needs.",
-        "no-tool": "This computer lacks sha256sum or mktemp, which the install needs.",
+        "no-tool": "This computer lacks sha256sum, mktemp or flock, which the install needs.",
         "disk-full": "Not enough free disk space: the engine needs about 32 MB.",
         "unpinned": "This Nexthop came out before its engine; update the plugin.",
         "busy": "An install is already running.",
@@ -510,19 +525,29 @@ function installWords(outcome) {
 }
 
 /** `install-engine status`: what is pinned and what is installed, each a
- *  version and its build's digest, "" for none. */
+ *  version and its build's digest, "" for none, and whether the installed
+ *  file's bytes are the build its folder names (`installedIntact`: "yes",
+ *  "no", "" when not said). */
 function engineStatus(text) {
-    var out = { pinned: "", installed: "", pinnedSha: "", installedSha: "" };
+    var out = { pinned: "", installed: "", pinnedSha: "", installedSha: "", installedIntact: "" };
     var keys = { "pinned": "pinned", "installed": "installed",
-                 "pinned-sha256": "pinnedSha", "installed-sha256": "installedSha" };
+                 "pinned-sha256": "pinnedSha", "installed-sha256": "installedSha",
+                 "installed-intact": "installedIntact" };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length && i < 8; i++) {
-        var m = /^(pinned|installed|pinned-sha256|installed-sha256) ([0-9A-Za-z.+-]{1,64})$/.exec(lines[i].trim());
+        var m = /^(pinned|installed|pinned-sha256|installed-sha256|installed-intact) ([0-9A-Za-z.+-]{1,64})$/.exec(lines[i].trim());
         if (!m || m[2] === "none") continue;
         if (/sha256$/.test(m[1]) && !/^[0-9a-f]{64}$/.test(m[2])) continue;
+        if (m[1] === "installed-intact" && m[2] !== "yes" && m[2] !== "no") continue;
         out[keys[m[1]]] = m[2];
     }
     return out;
+}
+
+/** The installed engine's bytes are not the build its folder is named by:
+ *  it is not run (bin/agent exits 65), and the press installs it again. */
+function engineDamaged(status) {
+    return !!status && !!status.installed && status.installedIntact === "no";
 }
 
 /** The installed engine is not the build this plugin pins, and not a newer
@@ -572,29 +597,61 @@ function orphanFacts(text) {
     return out;
 }
 
-// How the engine is run. `--with-parent` binds it to its parent's life (a
-// pidfd on the parent, else a check every 2 s): when the shell that runs it
-// ends, even killed outright, the engine stops by itself, and one whose
-// parent is already gone exits 2 before taking its lock. The parent must be
-// the shell itself: bin/agent `exec`s the engine, so no wrapper stays in
-// between to outlive the shell (test/install_engine.js holds it).
-// bin/engine-orphans stays, for an engine from before this flag.
+// How the engine is run: `nexthop-engine run --headless --with-parent
+// --parent-pid <the shell's pid>`. `--with-parent` binds it to its parent's
+// life (a pidfd on the parent, else a check every 2 s): when the shell that
+// runs it ends, even killed outright, the engine stops by itself.
+// `--parent-pid` names that parent (`Quickshell.processId`) rather than
+// leaving the engine to take whoever its parent is when it looks: a shell
+// killed before then hands it to a subreaper, which it would watch instead.
+// The engine compares, before its lock and before it writes anything, and
+// exits 5 on a mismatch. The parent must be the shell itself: bin/agent
+// `exec`s the engine, so no wrapper stays in between (test/install_engine.js
+// holds it). bin/engine-orphans stays, for an engine from before the flag.
 var ENGINE_RUN_ARGS = ["run", "--headless", "--with-parent"];
+
+/** The arguments the engine is run with, under the shell whose pid is
+ *  `pid`. Anything but a pid gives 0, which no parent is: the engine then
+ *  exits 5 (or, too old to know the flag, names it), and is not retried. */
+function engineRunArgs(pid) {
+    var p = Number(pid);
+    var named = isFinite(p) && Math.floor(p) === p && p > 0 && p < 4194304 ? String(p) : "0";
+    return ENGINE_RUN_ARGS.concat(["--parent-pid", named]);
+}
 
 // What `nexthop-engine run --headless` exits with, as Session reads it.
 var ENGINE_EXIT_LOCKED = 3;   // another engine of this user holds its lock
 var ENGINE_EXIT_YIELD = 4;    // HopSense's agent runs: the engine gave way
+var ENGINE_EXIT_PARENT = 5;   // its parent is not the pid it was given
+var ENGINE_EXIT_USAGE = 2;    // clap's usage error: an argument it does not take
+var EXIT_DAMAGED = 65;        // bin/agent: the engine's bytes fail their own digest
+
+/** One line of the engine's stderr names an argument of ENGINE_RUN_ARGS's
+ *  as one it does not take (clap: "error: unexpected argument
+ *  '--parent-pid' found"): an engine older than this plugin. */
+function flagRejected(line) {
+    return /^error: .*'--(with-parent|parent-pid|headless)\b/.test(String(line || "").trim());
+}
 
 /** Why the engine's process ended, for its supervisor:
- *   "missing"  no engine installed (bin/agent's 127): wait for a press
- *   "waiting"  the lock is another engine's (a shell reload's overlap, or
- *              one an earlier shell left behind): try again soon
- *   "yielded"  HopSense is running: not again, offer the switch
- *   "failed"   anything else: again, with backoff, never for good */
-function engineExit(code) {
+ *   "missing"      no engine installed (bin/agent's 127): wait for a press
+ *   "waiting"      the lock is another engine's (a shell reload's overlap, or
+ *                  one an earlier shell left behind): try again soon
+ *   "yielded"      HopSense is running: not again, offer the switch
+ *   "parent-gone"  the engine found another parent than this shell: not
+ *                  again (this shell, still supervising, cannot be gone)
+ *   "incompatible" an engine too old for the arguments it is run with
+ *                  (`rejected`: its stderr named one): not again, Update
+ *   "damaged"      its bytes fail the digest its folder is named by: not
+ *                  run, not again, Install again
+ *   "failed"       anything else: again, with backoff, never for good */
+function engineExit(code, rejected) {
     if (code === EXIT_NO_AGENT) return "missing";
     if (code === ENGINE_EXIT_LOCKED) return "waiting";
     if (code === ENGINE_EXIT_YIELD) return "yielded";
+    if (code === ENGINE_EXIT_PARENT) return "parent-gone";
+    if (code === EXIT_DAMAGED) return "damaged";
+    if (code === ENGINE_EXIT_USAGE && rejected === true) return "incompatible";
     return "failed";
 }
 
@@ -620,6 +677,12 @@ function waitingWords(status, source, engineState) {
             return { head: "ENGINE BLOCKED", tip: "Nexthop: an engine left by an earlier session would not stop" };
         if (engineState === "yielded")
             return { head: "HOPSENSE IS MEASURING", tip: "Nexthop: HopSense is measuring; Nexthop's engine stepped aside" };
+        if (engineState === "incompatible")
+            return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine is older than this plugin" };
+        if (engineState === "damaged")
+            return { head: "INSTALL THE ENGINE AGAIN", tip: "Nexthop: its engine does not match its checksum" };
+        if (engineState === "parent-gone")
+            return { head: "ENGINE NOT RUNNING", tip: "Nexthop: its engine did not start under this shell" };
         if (status === "missing") return { head: "ENGINE NOT INSTALLED", tip: "Nexthop: its engine is not installed" };
         if (status === "update-agent") return { head: "UPDATE THE ENGINE", tip: "Nexthop: its engine needs an update" };
         if (status === "update-plugin") return { head: "UPDATE THE PLUGIN", tip: "Nexthop: this plugin needs an update" };
@@ -645,6 +708,40 @@ function shellWord(p) {
     var s = String(p || "");
     if (/^[A-Za-z0-9_\/.,:+@%=-]+$/.test(s)) return s;
     return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+/** The text to hand wl-copy as it starts: the report, only while the
+ *  source is still the one it was read under, else null (wl-copy is then
+ *  stopped before it takes anything). Asked at the write, not only when
+ *  the report came back: the source can change in between. */
+function clipboardText(text, askedGen, nowGen) {
+    return typeof text === "string" && text.length > 0 && askedGen === nowGen ? text : null;
+}
+
+/** 0.2's settings are due to be carried into the engine: it is the source,
+ *  its reading is in with its settings, and the carry has not been done.
+ *  Nothing about the switch-over note: dismissing it, on HopSense or after
+ *  a write failed, never stops a carry still owed. */
+function carryDue(ready, source, settings, carried) {
+    return ready === true && source === "engine" && !!settings && typeof settings === "object" && carried !== true;
+}
+
+/** Why the engine waits for Nexthop 0.2's nexthopd, from retireFacts: one
+ *  of this plugin's that would not stop, one run from another folder that
+ *  holds 0.2's lock (left alone), or a lock nobody can name. */
+function oldEngineWords(facts) {
+    var f = facts || {};
+    var pids = (f.stillPids || []).slice();
+    if (f.oldLock === "held" && f.oldLockPid > 0 && pids.indexOf(f.oldLockPid) < 0) pids.push(f.oldLockPid);
+    var named = pids.length ? " (pid " + pids.join(", ") + ")" : "";
+    if (f.still > 0)
+        return "Nexthop 0.2's engine, nexthopd, has not stopped" + named
+            + ", so the new engine waits for it, and looks again each minute.";
+    if (f.oldLock === "held")
+        return "Nexthop 0.2's engine, nexthopd, still runs from another folder" + named
+            + ", and was left alone. The new engine starts once it has stopped; this looks again each minute.";
+    return "Nexthop 0.2's history folder is locked by a program this plugin cannot name, so the new "
+        + "engine waits, and looks again each minute.";
 }
 
 /** A report read for Copy report may go to the clipboard: it came back

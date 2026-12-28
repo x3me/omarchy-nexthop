@@ -1,0 +1,62 @@
+#!/bin/sh
+# Is this lock file held, and by whom? Usage `lock-held <lock file>`,
+# printing one word: `held <pid>` (a whole-file write flock on it, taken by
+# that pid), `free`, or `unknown` (a lock on that file is held by a process
+# it cannot be told belongs to it). Changes nothing. Exit 2 for a usage
+# error, else 0.
+#
+# The way bin/hopsense-running asks about HopSense's agent and
+# bin/nexthop-retire about Nexthop 0.2's nexthopd: each holds a write
+# flock on its lock file for as long as it runs and writes its pid into
+# it, and the kernel's table of locks (/proc/locks) shows the lock without
+# this script taking it (taking it, even for a moment, could make the
+# program's own start fail as "already running"). A recent reading, a pid
+# in a file or a binary on PATH all outlive a crashed program; a lock does
+# not. The file is never created and never followed through a link: a
+# link, or no file, is `free` (neither program opens its lock through one).
+#
+# A table line is `<n>: <kind> <mode> <access> <pid> <maj>:<min>:<inode> …`,
+# the device in hex. A FLOCK write lock matches by the inode and either
+# the device or, where the file system reports another device (btrfs), the
+# pid the lock file names; an inode match with neither, or a lock of
+# another kind on it, is `unknown`, never `free`.
+
+set -u
+
+[ $# -eq 1 ] || { echo "usage: lock-held <lock file>" >&2; exit 2; }
+case $1 in /*) ;; *) echo "lock-held: the lock file must be an absolute path" >&2; exit 2 ;; esac
+lock=$1
+
+if [ -L "$lock" ] || [ ! -f "$lock" ]; then echo free; exit 0; fi
+ino=$(stat -c %i "$lock" 2>/dev/null) || { echo unknown; exit 0; }
+dev=$(stat -c %d "$lock" 2>/dev/null) || { echo unknown; exit 0; }
+maj=$(( ((dev >> 8) & 4095) | ((dev >> 32) & ~4095) ))
+min=$(( (dev & 255) | ((dev >> 12) & ~255) ))
+pid=$(head -c 32 "$lock" 2>/dev/null | head -n 1 | tr -cd '0-9' | head -c 10)
+[ -r /proc/locks ] || { echo unknown; exit 0; }
+
+head -c 4194304 /proc/locks 2>/dev/null | {
+  answer=free
+  while read -r _ kind _ access lpid place _; do
+    case $kind in FLOCK | OFDLCK | POSIX) ;; *) continue ;; esac
+    [ "$access" = WRITE ] || continue
+    [ "${place##*:}" = "$ino" ] || continue
+    # The lock is a whole-file flock; any other lock on that inode is
+    # someone else's, or nobody's we can name.
+    if [ "$kind" != FLOCK ]; then answer=unknown; continue; fi
+    d=${place%:*}
+    case $d in *:*) ;; *) continue ;; esac
+    case ${d%%:*}${d#*:} in '' | *[!0-9a-fA-F]*) continue ;; esac
+    if [ "$((0x${d%%:*}))" = "$maj" ] && [ "$((0x${d#*:}))" = "$min" ]; then
+      answer="held $lpid"
+      break
+    fi
+    if [ -n "$pid" ] && [ "$lpid" = "$pid" ]; then
+      answer="held $lpid"
+      break
+    fi
+    answer=unknown
+  done
+  echo "$answer"
+}
+exit 0

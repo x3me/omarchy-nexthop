@@ -112,6 +112,9 @@ Panel {
   onReadGenChanged: {
     root.writeQueue = []
     root.carrying = false
+    // A report asked under the source before is not copied, or said.
+    root.reportState = ""
+    root.reportGen = -1
     root.history = null
     root.historyWindow = ""
     root.testsData = null
@@ -451,12 +454,17 @@ Panel {
     root.agentWrite(["modules", "told", "nexthop"], function () { root.requestModules() })
   }
 
-  // Nexthop's own settings that the agent now keeps: carried over once, at
-  // the switch, and only where the agent has no value of its own, so a
-  // choice made in HopSense is never written over.
-  // agent.js carryOver decides what; it is marked done only once every
-  // write has succeeded, so a write that failed is tried again next time.
+  // Nexthop's own settings that the engine now keeps: carried over once,
+  // when the engine is first read with its settings, and only where it has
+  // no value of its own (HopSense is never written to). agent.js carryDue
+  // says when and carryOver what; it is marked done only once every write
+  // has succeeded, so a write that failed is tried again the next time the
+  // engine is ready (a restart, a new source, the next shell). Driven by the
+  // engine's readiness, never by the switch-over note: dismissing the note,
+  // on HopSense or after a failed write, leaves the carry owed.
   property bool carrying: false
+  readonly property bool carryDue: Agent.carryDue(agentReady, source, live ? live.settings : null,
+                                                  settingOf("settingsCarried", false) === true)
   function carryOverSettings() {
     if (!root.agentReady || !root.live.settings) return
     if (root.carrying || root.settingOf("settingsCarried", false) === true) return
@@ -483,15 +491,18 @@ Panel {
     }
   }
   // Later, not inside the change: the carry-over writes a setting that
-  // switchNoteDue itself reads.
-  onSwitchNoteDueChanged: if (switchNoteDue) Qt.callLater(carryOverSettings)
+  // carryDue itself reads.
+  onCarryDueChanged: if (carryDue) Qt.callLater(carryOverSettings)
 
   onAgentReadyChanged: {
     if (!agentReady) return
     requestModules()
     if (!oldDataProc.running && oldData === "") oldDataProc.running = true
   }
-  Component.onCompleted: if (agentReady) { requestModules(); oldDataProc.running = true }
+  Component.onCompleted: {
+    if (agentReady) { requestModules(); oldDataProc.running = true }
+    if (carryDue) Qt.callLater(carryOverSettings)
+  }
 
   // ---- the peak test ---------------------------------------------------------------
   //
@@ -518,9 +529,11 @@ Panel {
   // A plain-text summary of the last 24 hours on the clipboard, for an ISP
   // ticket: the agent writes it, wl-copy carries it.
   // Read first, under the source it was asked of, and copied only if that
-  // is still the source and the report came back whole: a report started
-  // before a switch never reaches the clipboard. The tab says Copied only
-  // once wl-copy has taken it.
+  // is still the source and the report came back whole, asked again as
+  // wl-copy starts (the source can change between the request and the
+  // start): a report started before a switch never reaches the clipboard,
+  // and a switch says nothing about it. The tab says Copied only once
+  // wl-copy has taken it.
   property string reportState: ""   // "" | copying | copied | failed
   property int reportGen: -1
   function copyReport() {
@@ -538,6 +551,7 @@ Panel {
       onStreamFinished: reportRead.out = text
     }
     onExited: function (code, status) {
+      if (root.reportGen !== root.readGen) return
       if (!Agent.reportCopyable(code, reportRead.out, root.reportGen, root.readGen)) {
         root.reportState = "failed"
         return
@@ -552,10 +566,20 @@ Panel {
     property string text: ""
     command: ["wl-copy"]
     stdinEnabled: true
-    onRunningChanged: if (running) { copyProc.write(copyProc.text); copyProc.stdinEnabled = false }
-    onExited: function (code, status) {
-      root.reportState = code === 0 && root.reportGen === root.readGen ? "copied" : "failed"
+    onRunningChanged: {
+      if (!running) return
+      var text = Agent.clipboardText(copyProc.text, root.reportGen, root.readGen)
       copyProc.text = ""
+      // Another source by now: stopped before it has read a byte, so the
+      // clipboard keeps what it had.
+      if (text === null) { copyProc.running = false; return }
+      copyProc.write(text)
+      copyProc.stdinEnabled = false
+    }
+    onExited: function (code, status) {
+      copyProc.text = ""
+      if (root.reportGen !== root.readGen) return
+      root.reportState = code === 0 ? "copied" : "failed"
     }
   }
 

@@ -10,7 +10,7 @@
 //   { do: "probe" }                ask whether HopSense's agent holds its lock
 //   { do: "start" } / { do: "stop" }   the engine
 //   { do: "orphans" }              ask bin/engine-orphans who holds the engine's lock
-//   { do: "later", what, ms }      a timer: what is "start", "retire" or "probe"
+//   { do: "later", what, ms }      a timer: what is "start" or "retire"
 //   { do: "cancel" }               drop the pending timer
 //   { do: "log", text }            one line in the shell's log
 //
@@ -18,11 +18,20 @@
 // - One source a session, chosen once, after Nexthop 0.2's nexthopd is
 //   confirmed gone: HopSense when its agent holds its own lock (not a
 //   recent reading: a crashed agent leaves one), else the engine. Only a
-//   press changes it.
+//   press changes it. HopSense's lock is asked that once: a HopSense that
+//   starts later is the engine's to find (it asks each minute and before
+//   every heavy run, and exits 4 having written yielded.json), and the
+//   plugin never stops the engine for it.
+// - Confirmed gone means bin/nexthop-retire exited 0, nothing of this
+//   plugin's still runs, and 0.2's own lock is free: a nexthopd from
+//   another checkout holding it (left alone) keeps the engine from
+//   starting as surely as one of ours that would not stop.
 // - The engine starts only in the supervising session, only while the
 //   engine is the source, and only once nexthopd is confirmed gone.
-// - After an exit: no engine installed, or one that gave way to HopSense,
-//   is not started again; another engine holding the lock is asked about
+// - After an exit: no engine installed, one that gave way to HopSense, one
+//   that found another parent than this shell (exit 5), one too old for
+//   its arguments, or one whose bytes fail their own digest, is not
+//   started again (each waits for a press); another engine holding the lock is asked about
 //   (bin/engine-orphans: an orphan of an earlier shell is stopped; one this
 //   shell is still closing is waited for); after LOCK_TRIES tries the holder
 //   is named and left alone, so no lock is retried for ever; anything else
@@ -40,7 +49,8 @@ function initialState(supervise) {
         retire: "pending",  // pending | ok | blocked
         oldPids: [],        // nexthopd processes that would not stop
         engine: "",         // "" | running | waiting | restarting | yielded |
-                            // missing | stopped | old-running | elsewhere | blocked
+                            // missing | stopped | old-running | elsewhere | blocked |
+                            // parent-gone | incompatible | damaged
         holder: 0,          // the pid of whatever holds the engine's lock, once named
         failures: 0,
         waits: 0,
@@ -77,12 +87,16 @@ function onStart(s) {
 }
 
 /** bin/nexthop-retire ended. `facts` is agent.js retireFacts. Confirmed
- *  only by a clean exit with nothing left running: a `still`, a failed
- *  helper or no answer keep the engine from starting, and are asked again. */
+ *  only by a clean exit with nothing left running and 0.2's own lock free:
+ *  a `still`, the lock held (by a nexthopd from another folder, left alone)
+ *  or not known, a failed helper or no answer keep the engine from
+ *  starting, and are asked again. */
 function onRetired(s, code, facts, now) {
     var acts = [];
-    var still = facts && facts.stillPids ? facts.stillPids : [];
-    var confirmed = code === 0 && facts && facts.still === 0;
+    var still = facts && facts.stillPids ? facts.stillPids.slice() : [];
+    if (facts && facts.oldLock === "held" && facts.oldLockPid > 0 && still.indexOf(facts.oldLockPid) < 0)
+        still.push(facts.oldLockPid);
+    var confirmed = code === 0 && !!facts && facts.still === 0 && facts.oldLock === "free";
     var first = s.retire === "pending";
     s.retire = confirmed ? "ok" : "blocked";
     s.oldPids = confirmed ? [] : still;
@@ -100,21 +114,18 @@ function onRetired(s, code, facts, now) {
     return acts;
 }
 
-/** HopSense's lock, asked: "held", "free" or "unknown". */
+/** HopSense's lock, asked once as the session begins: "held", "free" or
+ *  "unknown". Once the source is chosen, an answer changes nothing. */
 function onProbe(s, answer, now) {
     var acts = [];
-    var held = answer === "held";
-    if (s.source === "") {
-        _set(s, held ? "hopsense" : "engine", acts);
-        if (s.source === "engine") _maybeStart(s, now, acts);
-    } else if (held && s.source === "engine" && s.engine === "running") {
-        // HopSense started while the engine ran: one of them measures.
-        s.engine = "yielded";
-        s.stopping = true;
-        acts.push({ do: "stop" }, { do: "log", text: "HopSense holds its lock: the engine is stopped" });
-    }
+    if (s.source !== "") return acts;
+    _set(s, answer === "held" ? "hopsense" : "engine", acts);
+    if (s.source === "engine") _maybeStart(s, now, acts);
     return acts;
 }
+
+// Exits after which the engine waits for a press.
+var AT_REST = ["missing", "yielded", "parent-gone", "incompatible", "damaged"];
 
 /** The engine's process ended with `code` after `ranMs`. */
 function onExit(s, code, ranMs, now, engineExit, backoff) {
@@ -134,7 +145,7 @@ function onExit(s, code, ranMs, now, engineExit, backoff) {
     var why = engineExit(code);
     acts.push({ do: "log", text: "engine exited " + code + " after " + Math.round(ranMs / 1000) + " s (" + why + ")" });
     if (ranMs > 60000) _reset(s);
-    if (why === "missing" || why === "yielded") {
+    if (AT_REST.indexOf(why) >= 0) {
         s.engine = why;
         return acts;
     }
@@ -179,7 +190,6 @@ function onOrphans(s, facts, backoff) {
 /** A timer the session set went off. */
 function onTimer(s, what, now) {
     if (what === "retire") return [{ do: "retire" }];
-    if (what === "probe") return [{ do: "probe" }];
     if (what === "start") {
         if (s.engine !== "blocked" && s.engine !== "waiting" && s.engine !== "restarting") return [];
         s.engine = "";

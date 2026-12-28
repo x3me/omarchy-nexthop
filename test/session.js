@@ -14,15 +14,20 @@ const read = (f) => fs.readFileSync(path.join(REPO, f), "utf8");
 const load = (f, names) => new Function(read(f) + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 const L = load("sessionlogic.js", ["LOCK_TRIES", "initialState", "onStart", "onRetired", "onProbe", "onExit",
   "onOrphans", "onTimer", "useHopSense", "useEngine", "restartEngine"]);
-const A = load("agent.js", ["engineExit", "engineBackoff", "retireFacts", "orphanFacts"]);
+const A = load("agent.js", ["engineExit", "engineBackoff", "retireFacts", "orphanFacts", "flagRejected"]);
 
 const problems = [];
 let checks = 0;
 function check(ok, label, detail) { checks++; if (!ok) problems.push(label + (detail ? "\n  " + JSON.stringify(detail) : "")); }
 const has = (acts, d, extra) => acts.some((a) => a.do === d && (!extra || Object.keys(extra).every((k) => a[k] === extra[k])));
 const starts = (acts) => acts.filter((a) => a.do === "start").length;
-const clean = A.retireFacts("");
-const exit = (s, code, ranMs) => L.onExit(s, code, ranMs || 1000, 0, A.engineExit, A.engineBackoff);
+const clean = A.retireFacts("old-lock free\n");
+// An exit, with what the engine said on stderr in that run, as Session.qml
+// hands it over.
+const exit = (s, code, ranMs, stderr) => {
+  const rejected = String(stderr || "").split("\n").some(A.flagRejected);
+  return L.onExit(s, code, ranMs || 1000, 0, (c) => A.engineExit(c, rejected), A.engineBackoff);
+};
 const orphans = (s, text) => L.onOrphans(s, A.orphanFacts(text), A.engineBackoff);
 
 // A supervising session, started and settled on the engine.
@@ -67,10 +72,14 @@ function engineSession() {
 
 // ---- retirement fails closed -----------------------------------------------------------
 for (const [label, code, text] of [
-  ["a nexthopd that would not stop", 1, "still 42\n"],
+  ["a nexthopd that would not stop", 1, "still 42\nold-lock free\n"],
   ["a failed helper", 2, ""],
   ["a helper that could not run", 127, ""],
-  ["exit 0 yet still named", 0, "still 42\n"],
+  ["exit 0 yet still named", 0, "still 42\nold-lock free\n"],
+  ["0.2's lock held by a nexthopd from another folder", 1, "elsewhere 42\nold-lock held 42\n"],
+  ["exit 0 yet 0.2's lock held", 0, "elsewhere 42\nold-lock held 42\n"],
+  ["0.2's lock held by nobody it can name", 1, "old-lock unknown\n"],
+  ["exit 0 and nothing said of 0.2's lock", 0, "unit-off\n"],
 ]) {
   const s = L.initialState(true);
   L.onStart(s);
@@ -79,7 +88,7 @@ for (const [label, code, text] of [
   const p = L.onProbe(s, "free", 0);
   check(s.source === "engine" && starts(p) === 0 && s.engine === "old-running", label + ": the engine does not start", p);
   check(starts(L.restartEngine(s, 0)) === 0 && starts(L.onTimer(s, "start", 0)) === 0, label + ": not by a press or a timer");
-  if (text) check(JSON.stringify(s.oldPids) === "[42]", label + ": its pid is kept to be named", s.oldPids);
+  if (/ 42/.test(text)) check(JSON.stringify(s.oldPids) === "[42]", label + ": its pid is kept to be named", s.oldPids);
   const again = L.onRetired(s, 0, clean, 0);
   check(s.retire === "ok" && starts(again) === 1 && s.engine === "running", label + ": once gone, the engine starts", again);
 }
@@ -157,21 +166,46 @@ for (const [label, code, text] of [
     "an orphan that would not stop: said, and asked again each minute", o);
 }
 
-// ---- HopSense starts, crashes, goes -----------------------------------------------------------------
-{
+// ---- exits that wait for a press ----------------------------------------------------------------------
+for (const [label, code, stderr, state] of [
+  ["exit 5: the parent it found is not this shell", 5, "the program that started this engine has ended", "parent-gone"],
+  ["an engine too old for --parent-pid", 2, "error: unexpected argument '--parent-pid' found\n\nUsage: nexthop-engine run", "incompatible"],
+  ["an engine too old for --with-parent", 2, "error: unexpected argument '--with-parent' found", "incompatible"],
+  ["bytes that fail their own digest", 65, "nexthop: the engine at x is not the build its folder names; not started", "damaged"],
+]) {
   const s = engineSession();
-  const p = L.onProbe(s, "held", 0);
-  check(has(p, "stop") && s.engine === "yielded" && s.source === "engine", "HopSense took its lock: the engine is stopped", p);
-  const e = exit(s, 0);
-  check(s.engine === "yielded" && starts(e) === 0, "and not started again when it has stopped", e);
+  const tries = [];
+  for (let i = 0; i < 5; i++) {
+    const e = exit(s, code, 50, stderr);
+    tries.push(e);
+    for (const what of ["start", "retire"]) L.onTimer(s, what, 0);
+  }
+  check(s.engine === state && tries.every((e) => !has(e, "later") && starts(e) === 0),
+    label + ": " + state + ", never retried on its own", tries);
+  check(tries[0].filter((a) => a.do === "log").length === 1, label + ": logged once", tries[0]);
+  const r = L.restartEngine(s, 0);
+  check(starts(r) === 1 && s.engine === "running", label + ": a press (Update, Install again, Check again) starts it", r);
 }
 {
   const s = engineSession();
-  for (const answer of ["free", "unknown"]) {
+  const e = exit(s, 2, 50, "error: something else entirely\n");
+  check(s.engine === "restarting" && has(e, "later", { what: "start" }),
+    "a usage error that names no argument of ours: a failure, started again with backoff", e);
+}
+
+// ---- HopSense starts, crashes, goes -----------------------------------------------------------------
+{
+  const s = engineSession();
+  for (const answer of ["held", "free", "unknown"]) {
     const p = L.onProbe(s, answer, 0);
-    check(p.length === 0 && s.engine === "running",
-      `the lock ${answer} (a crashed HopSense's reading says nothing): the engine keeps running`, p);
+    check(p.length === 0 && s.engine === "running" && s.source === "engine",
+      `HopSense's lock ${answer} once the source is chosen: the plugin never stops the engine for it`, p);
   }
+  check(L.onTimer(s, "probe", 0).length === 0, "no timer asks about HopSense's lock again");
+  const e = exit(s, 4);
+  check(s.engine === "yielded" && starts(e) === 0 && !has(e, "later"),
+    "the engine found HopSense itself and exited 4: not started again, the switch offered", e);
+  check(s.source === "engine", "the source stays until a press");
 }
 {
   const s = engineSession();
@@ -203,8 +237,18 @@ check(JSON.stringify(commands) === JSON.stringify([
   'command: ["sh", root.pluginDir + "/bin/nexthop-retire", root.pluginDir]',
   'command: ["sh", root.pluginDir + "/bin/hopsense-running"]',
   'command: ["sh", root.pluginDir + "/bin/engine-orphans"]',
-  'command: ["sh", root.agentBin, "engine"].concat(Agent.ENGINE_RUN_ARGS)',
+  'command: ["sh", root.agentBin, "engine"].concat(root.runArgs)',
 ]), "Session.qml runs the three helpers and the engine, nothing else", commands);
+check(/^import Quickshell$/m.test(session)
+  && /readonly property var runArgs: Agent\.engineRunArgs\(Quickshell\.processId\)/.test(session),
+  "the engine is told this shell's own pid as its parent");
+check(/if \(Agent\.flagRejected\(line\)\) root\.engineRejected = true/.test(session)
+  && /root\.engineRejected = false; engine\.running = true/.test(session)
+  && /function \(c\) \{ return Agent\.engineExit\(c, rejected\) \}/.test(session),
+  "an engine's stderr naming its arguments as unknown, per run, decides its exit");
+check(!/interval: 60000/.test(session) && !/onTimer\(root\.st, "probe"/.test(session)
+  && (session.match(/probe\.running = true/g) || []).length === 1,
+  "HopSense's lock is asked once a session, by the logic's own probe action, never on a timer");
 check(!/\bkill\b|\.signal\(|pkill/.test(session), "Session.qml signals nothing itself");
 check(/^Session \{\s*supervise: true\s*\}$/.test(code("Service.qml").replace(/^import.*$/gm, "").trim()),
   "the Service is the supervising session");
@@ -242,6 +286,25 @@ check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours"
   && (panel.match(/copyProc\.running = true/g) || []).length === 1,
   "Copy report: read under one source, copied only if still that source's and whole");
 check(!/\| wl-copy/.test(panel), "no report is piped straight to the clipboard");
+check(/readonly property bool carryDue: Agent\.carryDue\(agentReady, source, live \? live\.settings : null,\s*settingOf\("settingsCarried", false\) === true\)\n/.test(panel)
+  && /onCarryDueChanged: if \(carryDue\) Qt\.callLater\(carryOverSettings\)/.test(panel)
+  && /if \(carryDue\) Qt\.callLater\(carryOverSettings\)\n\s*\}/.test(panel),
+  "the carry-over is driven by the engine's readiness, at once and on every change");
+check((panel.match(/carryOverSettings\b/g) || []).length === 3 && !/switchTold[^\n]*carry|carry[^\n]*switch(Told|NoteDue|Dismissed)/.test(panel),
+  "and by nothing about the switch-over note: dismissing it leaves the carry owed");
+check(/onRunningChanged: \{\s*if \(!running\) return\s*var text = Agent\.clipboardText\(copyProc\.text, root\.reportGen, root\.readGen\)/.test(panel)
+  && /if \(text === null\) \{ copyProc\.running = false; return \}\s*copyProc\.write\(text\)/.test(panel)
+  && (panel.match(/copyProc\.write\(/g) || []).length === 1,
+  "Copy report: asked again as wl-copy starts, and stopped before it reads a byte if the source changed");
+check(/onReadGenChanged: \{[^}]*root\.reportState = ""\s*root\.reportGen = -1/.test(panel),
+  "a new source resets the copy's state, so a late answer says nothing");
+const card = code("AgentCard.qml");
+check(/readonly property bool needsUpdate: source === "engine" && !yielded\s*&& \(engineBehind \|\| status === "update-agent" \|\| incompatible \|\| damaged\)/.test(card)
+  && /readonly property bool incompatible: source === "engine" && engineState === "incompatible"/.test(card)
+  && /engineState === "damaged" \|\| Agent\.engineDamaged\(versions\)/.test(card),
+  "an engine too old for its arguments, or not its own build, is offered the press (Update, Install again)");
+check(/return Agent\.oldEngineWords\(card\.host \? card\.host\.retireFacts : null\)/.test(card),
+  "the card says why the engine waits for 0.2, by the retire helper's facts");
 const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("// Later, not inside the change"));
 check(/if \(writes === null\) return/.test(carry) && (carry.match(/writeSetting\("settingsCarried", true\)/g) || []).length === 2
   && /if \(left > 0\) return\s*root\.carrying = false\s*if \(!failed\) root\.writeSetting\("settingsCarried", true\)/.test(carry),

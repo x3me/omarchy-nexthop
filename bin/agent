@@ -16,13 +16,34 @@
 #
 # Fixed argv: every caller passes its arguments as arguments, never as a
 # script, so nothing a caller holds is ever parsed by a shell.
+#
+# The engine's `run`, the one that measures, starts only when its file's
+# bytes are the build its folder is named by
+# (`versions/<version>-<sha256>/nexthop-engine`): one that is not (a disk
+# error, a copy cut short, a file changed by hand) is refused with exit 65,
+# and the panel offers to install it again. Never because it is not the
+# build this plugin pins: that is an update, offered. Reads, which start
+# and end all day, are not hashed each time.
 
 source=${1:-}
 [ $# -gt 0 ] && shift
 case $source in
   engine)
     b=${HOME:-/nonexistent}/.local/share/nexthop-engine/current
-    [ -f "$b" ] && [ -x "$b" ] && exec "$b" "$@"
+    [ -f "$b" ] && [ -x "$b" ] || exit 127
+    if [ "${1:-}" = run ]; then
+      to=$(readlink "$b" 2>/dev/null) || to=""
+      d=${to%/nexthop-engine}
+      d=${d##*/}
+      want=${d##*-}
+      got=$(sha256sum < "$b" 2>/dev/null) || got=""
+      case $want in *[!0-9a-f]* | '') want="" ;; esac
+      if [ "$d" = "$want" ] || [ "${#want}" -ne 64 ] || [ "${got%% *}" != "$want" ]; then
+        echo "nexthop: the engine at $to is not the build its folder names; not started" >&2
+        exit 65
+      fi
+    fi
+    exec "$b" "$@"
     ;;
   hopsense)
     found=$(command -v hopsense-agent 2>/dev/null) || found=""

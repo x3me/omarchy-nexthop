@@ -84,6 +84,7 @@ function toolDir(name, without) {
 }
 const tools = toolDir("tools", null);
 const toolsNoSha = toolDir("tools-no-sha", "sha256sum");
+const toolsNoFlock = toolDir("tools-no-flock", "flock");
 
 const stubs = path.join(root, "stubs");
 fs.mkdirSync(stubs);
@@ -124,7 +125,8 @@ exec ${REAL.id} "$@"
 function engine(name, says) {
   const file = path.join(root, "engine-" + name);
   fs.writeFileSync(file, "#!" + REAL.sh + "\n"
-    + `case "$1" in --version) printf '%s\\n' "${says}"; exit 0 ;; ppid) echo "$PPID"; exit 0 ;; esac\n`
+    + `case "$1" in --version) printf '%s\\n' "${says}"; exit 0 ;; ppid) echo "$PPID"; exit 0 ;;\n`
+    + `  run) [ "\${2:-}" = ppid ] && { echo "$PPID"; exit 0; } ;; esac\n`
     + `echo "ran $*" >> "\${ENGINE_MARK:-/dev/null}"\n`, { mode: 0o644 });
   const sum = spawnSync(REAL.sha256sum, [file], { encoding: "utf8" }).stdout.split(" ")[0];
   return { file, sum };
@@ -240,7 +242,7 @@ if (shipsUnpinned) {
     "fresh: into a private folder beside the versions", r.curlDir);
   const s = run(local, { home: r.home, args: ["status"] });
   check(JSON.stringify(s.out) === JSON.stringify([`pinned ${V}`, `pinned-sha256 ${good.sum}`, `installed ${V}`,
-    `installed-sha256 ${good.sum}`]), "fresh: status", describe(s));
+    `installed-sha256 ${good.sum}`, "installed-intact yes"]), "fresh: status", describe(s));
   // bin/agent runs what this made current, with the arguments given.
   const ag = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env: { PATH: tools, HOME: r.home }, encoding: "utf8" });
   check(ag.status === 0 && ag.stdout.trim() === `Nexthop ${V} (protocol 1, spec 1.3.5)`,
@@ -267,7 +269,7 @@ for (const m of ["aarch64", "arm64"]) {
     "update: 0.1.96 then 0.1.97, the first kept as previous", snapshot(h));
   const st = run(local, { home: h, args: ["status"] });
   check(JSON.stringify(st.out) === JSON.stringify([`pinned ${V}`, `pinned-sha256 ${good.sum}`, "installed 0.1.97",
-    `installed-sha256 ${older.sum}`]), "update: status says behind", describe(st));
+    `installed-sha256 ${older.sum}`, "installed-intact yes"]), "update: status says behind", describe(st));
   // The pin changed: a failed press changes nothing.
   const before = snapshot(h);
   for (const [label, script, env] of [
@@ -376,6 +378,132 @@ const waitFor = (f, ms) => {
   check(/the one before/.test(r.err), "previous not kept: said", r.err);
 }
 
+// ---- a home with a space in it -----------------------------------------------------------------
+// Each temporary is one quoted path: `<base>/Session Home` is never also
+// `<base>/Session`, a file of someone's that must survive every run.
+{
+  const base = fs.mkdtempSync(path.join(root, "spaced-"));
+  const h = path.join(base, "Session Home");
+  fs.mkdirSync(h, { mode: 0o700 });
+  const sentinel = path.join(base, "Session");
+  fs.writeFileSync(sentinel, "keep me\n");
+  const env = (file, extra) => Object.assign({ CURL_DO: "file:" + file }, extra || {});
+  const a = run(localOldest, { home: h, env: env(oldest.file) });
+  const b = run(localOlder, { home: h, env: env(older.file) });
+  const c = run(local, { home: h, env: env(good.file, { MV_FAIL_PREVIOUS: "1", PATH: pauseBin + ":" + stubs + ":" + tools }) });
+  check([a.code, b.code, c.code].join() === "0,0,0", "spaced home: installs and updates run", [a, b, c].map(describe).join(" | "));
+  check(fs.existsSync(sentinel) && fs.readFileSync(sentinel, "utf8") === "keep me\n",
+    "spaced home: the file at the first word of the home's path survives");
+  check(link(h, "current") === target(V, good.sum) && strays(h).length === 0,
+    "spaced home: current is the new one, no temporaries left", snapshot(h) + " " + JSON.stringify(strays(h)));
+}
+
+// ---- links that cannot be read: nothing lost -------------------------------------------------------
+// A stand-in readlink first on PATH fails for `current`, or for `previous`
+// from its n-th call on.
+const readlinkBin = path.join(root, "readlink-bin");
+fs.mkdirSync(readlinkBin);
+fs.writeFileSync(path.join(readlinkBin, "readlink"), "#!" + REAL.sh + "\n"
+  + 'last=""; for a in "$@"; do last=$a; done\n'
+  + 'case $last in\n'
+  + '  */current) [ -n "${RL_FAIL_CURRENT:-}" ] && exit 1 ;;\n'
+  + '  */previous) [ -n "${RL_PREVIOUS_SAYS:-}" ] && { printf "%s\\n" "$RL_PREVIOUS_SAYS"; exit 0; }\n'
+  + '    if [ -n "${RL_FAIL_PREVIOUS_FROM:-}" ]; then\n'
+  + '      n=$(cat "$STUB_LOG/rl.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_LOG/rl.n"\n'
+  + '      [ "$n" -ge "$RL_FAIL_PREVIOUS_FROM" ] && exit 1\n'
+  + '    fi ;;\n'
+  + 'esac\nexec ' + REAL.readlink + ' "$@"\n', { mode: 0o755 });
+function twoKept() {
+  const h = home();
+  run(localOldest, { home: h, env: { CURL_DO: "file:" + oldest.file } });
+  run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  return h;
+}
+{
+  const h = twoKept();
+  const before = snapshot(h);
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file, RL_FAIL_CURRENT: "1",
+    PATH: readlinkBin + ":" + stubs + ":" + tools } });
+  check(r.code === 1 && last(r) === "failed" && r.curlArgs === null,
+    "current unreadable: stops before anything is fetched", describe(r));
+  check(snapshot(h) === before && strays(h).length === 0, "current unreadable: nothing changed", snapshot(h));
+}
+for (const from of [1, 2]) {
+  const h = twoKept();
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file, RL_FAIL_PREVIOUS_FROM: String(from),
+    PATH: readlinkBin + ":" + stubs + ":" + tools } });
+  check(r.code === 0 && link(h, "current") === target(V, good.sum), `previous unreadable from read ${from}: the new one current`,
+    describe(r) + " " + snapshot(h));
+  check(versionsIn(h).includes(`0.1.97-${older.sum}`) && link(h, "previous") === target("0.1.97", older.sum),
+    `previous unreadable from read ${from}: the one before kept, and its folder`, snapshot(h));
+}
+// previous read back as another build than the one it was made to keep
+// (changed under the switch): nothing pruned.
+{
+  const h = twoKept();
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file, RL_PREVIOUS_SAYS: "versions/0.0.1-x/nexthop-engine",
+    PATH: readlinkBin + ":" + stubs + ":" + tools } });
+  check(r.code === 0 && versionsIn(h).includes(`0.1.97-${older.sum}`) && versionsIn(h).includes(`0.1.96-${oldest.sum}`),
+    "previous read back as another: nothing pruned", describe(r) + " " + snapshot(h));
+}
+// The pinned build fetched again in place (its bytes had changed): current
+// stays where it was, and an unreadable previous still prunes nothing.
+{
+  const h = twoKept();
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  fs.appendFileSync(path.join(eroot(h), target(V, good.sum)), "changed\n");
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file, RL_FAIL_PREVIOUS_FROM: "1",
+    PATH: readlinkBin + ":" + stubs + ":" + tools } });
+  check(r.code === 0 && r.curlArgs !== null && link(h, "current") === target(V, good.sum)
+    && versionsIn(h).includes(`0.1.97-${older.sum}`),
+    "fetched again in place, previous unreadable: the one before kept", describe(r) + " " + snapshot(h));
+}
+// current made by hand with an absolute target ("From source instead"):
+// its folder is the one kept, however the link is written.
+{
+  const h = twoKept();
+  const abs = path.join(eroot(h), target("0.1.97", older.sum));
+  fs.unlinkSync(path.join(eroot(h), "current"));
+  fs.symlinkSync(abs, path.join(eroot(h), "current"));
+  const r = run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 0 && link(h, "previous") === abs && versionsIn(h).includes(`0.1.97-${older.sum}`),
+    "an absolute current: kept as previous, its folder not pruned", describe(r) + " " + snapshot(h));
+}
+
+// ---- the bytes, not the name --------------------------------------------------------------------------
+// The installed file is checked against the digest its own folder names:
+// status says so, bin/agent will not run it, and a press fetches it again.
+// A build that is not the pin is never refused for that.
+{
+  const h = home();
+  run(localOlder, { home: h, env: { CURL_DO: "file:" + older.file } });
+  const ag = (args) => spawnSync(REAL.sh, [AGENT, "engine"].concat(args),
+    { env: { PATH: tools, HOME: h, ENGINE_MARK: path.join(h, "mark") }, encoding: "utf8" });
+  let r = ag(["run", "--headless"]);
+  check(r.status === 0 && fs.existsSync(path.join(h, "mark")), "intact: a build that is not the pin still runs",
+    r.status + " " + r.stderr);
+  r = ag(["run", "ppid"]);
+  check(r.status === 0 && Number(r.stdout.trim()) === process.pid,
+    "intact: checked, then exec'd: the engine's parent is still bin/agent's caller", r.stdout + r.stderr);
+  const f = path.join(eroot(h), target("0.1.97", older.sum));
+  fs.appendFileSync(f, "# changed\n");
+  fs.rmSync(path.join(h, "mark"), { force: true });
+  r = ag(["run", "--headless"]);
+  check(r.status === 65 && !fs.existsSync(path.join(h, "mark")) && /not the build its folder names/.test(r.stderr),
+    "changed bytes: run refused with 65, never started", r.status + " " + r.stderr);
+  check(ag(["--version"]).status === 0, "changed bytes: a read is not hashed (only run is)");
+  const st = run(local, { home: h, args: ["status"] });
+  check(st.out.includes("installed-intact no"), "changed bytes: status says so", describe(st));
+  // A folder with no digest in its name: nothing to check against.
+  const mine = path.join(eroot(h), "versions", "mine");
+  fs.mkdirSync(mine);
+  fs.copyFileSync(older.file, path.join(mine, "nexthop-engine"));
+  fs.chmodSync(path.join(mine, "nexthop-engine"), 0o755);
+  fs.unlinkSync(path.join(eroot(h), "current"));
+  fs.symlinkSync("versions/mine/nexthop-engine", path.join(eroot(h), "current"));
+  check(ag(["run", "--headless"]).status === 65, "no digest in the folder's name: run refused");
+}
+
 // ---- a download that is not the engine ------------------------------------------------------
 for (const [label, script, served] of [
   ["mismatch", local, other.file],
@@ -397,6 +525,7 @@ for (const [label, opts, code, word] of [
   ["a Mac", { env: { FAKE_SYSTEM: "Darwin", FAKE_MACHINE: "arm64" } }, 7, "arch-not-supported"],
   ["no curl", { env: { PATH: tools } }, 4, "no-curl"],
   ["no sha256sum", { env: { PATH: stubs + ":" + toolsNoSha } }, 10, "no-tool"],
+  ["no flock", { env: { PATH: stubs + ":" + toolsNoFlock } }, 10, "no-tool"],
   ["a full disk", { env: { FAKE_DF_KB: "1024" } }, 8, "disk-full"],
   ["an argument", { args: ["--server"] }, 2, "usage"],
   ["status and more", { args: ["status", "x"] }, 2, "usage"],

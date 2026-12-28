@@ -12,7 +12,9 @@ import "agent.js" as Agent
 // - not installed: one press installs it, bin/install-engine, the engine
 //   this plugin pins, from hopsense.net, checked against its SHA-256 before
 //   it is used, for this user, with no root, no account and no service;
-// - behind the pin: Update engine, the same press, the version before kept;
+// - behind the pin, or too old for the arguments it is run with: Update
+//   engine, the same press, the version before kept;
+// - its bytes not the build its folder names: not run, Install again;
 // - starting, or started again after an exit: said, nothing to press;
 // - stepped aside because HopSense runs: Use HopSense, a press.
 // HopSense (when it ran as the session began): not running, not there any
@@ -28,6 +30,11 @@ Column {
   readonly property string engineState: host ? String(host.engineState || "") : ""
   readonly property bool engineBehind: !!(host && host.engineBehind)
   readonly property var versions: host ? host.engineVersions : null
+  // Its bytes fail the digest its folder is named by: bin/agent will not
+  // run it (exit 65), and `install-engine status` says so before a start.
+  readonly property bool damaged: source === "engine"
+    && (engineState === "damaged" || Agent.engineDamaged(versions))
+  readonly property bool incompatible: source === "engine" && engineState === "incompatible"
 
   // The engine's source, public: the agent HopSense publishes, built under
   // Nexthop's name.
@@ -46,13 +53,12 @@ Column {
   readonly property bool yielded: source === "engine" && engineState === "yielded"
   readonly property bool noService: !!(host && host.noService)
   readonly property int holder: host ? host.engineHolder : 0
-  readonly property var oldPids: host && host.oldPids ? host.oldPids : []
   // Said over the tabs as well: what keeps the engine from running.
   readonly property bool engineHeld: source === "engine"
     && (engineState === "old-running" || engineState === "elsewhere" || engineState === "blocked")
   readonly property bool needsInstall: source === "engine" && status === "missing" && !yielded
   readonly property bool needsUpdate: source === "engine" && !yielded
-    && (engineBehind || status === "update-agent")
+    && (engineBehind || status === "update-agent" || incompatible || damaged)
   readonly property bool showInstall: needsInstall || needsUpdate
   readonly property bool hopsenseLost: source === "hopsense"
     && (status === "missing" || status === "not-running")
@@ -128,9 +134,7 @@ Column {
         return "HopSense is running on this computer, so Nexthop's engine stepped "
           + "aside. HopSense keeps its own history and settings."
       if (card.source === "engine" && card.engineState === "old-running")
-        return "Nexthop 0.2's engine, nexthopd, has not stopped"
-          + (card.oldPids.length ? " (pid " + card.oldPids.join(", ") + ")" : "")
-          + ", so the new engine waits for it, and looks again each minute."
+        return Agent.oldEngineWords(card.host ? card.host.retireFacts : null)
       if (card.source === "engine" && card.engineState === "elsewhere")
         return "Another Nexthop engine already runs for this account"
           + (card.holder ? " (pid " + card.holder + ")" : "")
@@ -146,6 +150,12 @@ Column {
         if (card.needsInstall)
           return "Nexthop's engine does the measuring, on this computer: the same two "
             + "legs, speed checks and history. It is not installed yet."
+        if (card.damaged)
+          return "The engine's file does not match its checksum, so it is not run. "
+            + "Install it again: the same checked download."
+        if (card.incompatible && !card.engineBehind)
+          return "This engine is older than this Nexthop and does not take the "
+            + "options it is started with."
         if (card.needsUpdate && card.versions && card.versions.pinned)
           return card.versions.installed === card.versions.pinned
             ? "This Nexthop pins a newer build of its engine " + card.versions.pinned + "."
@@ -189,7 +199,9 @@ Column {
       objectName: "install-engine"
       label: card.needsInstall
         ? "󰇚 Install Nexthop's engine"   // nf-md-download
-        : "󰇚 Update engine"   // nf-md-download
+        : card.damaged && !card.engineBehind
+          ? "󰇚 Install engine again"   // nf-md-download
+          : "󰇚 Update engine"   // nf-md-download
       active: !card.installing
       onActivated: if (card.host) card.host.installEngine()
     }

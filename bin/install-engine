@@ -32,8 +32,11 @@
 #
 # `status` prints `pinned <version>|none` and `installed <version>|none`,
 # each followed by its build's digest (`pinned-sha256`, `installed-sha256`)
-# when there is one, exit 0: a new build of the same version is an update
-# too. A sentence for a person goes to stderr.
+# when there is one, and `installed-intact yes|no`: whether the installed
+# file's bytes are the build its folder is named by (bin/agent runs none
+# that are not). Exit 0. A new build of the same version is an update too;
+# a build that is not the pin is never refused for that. A sentence for a
+# person goes to stderr.
 set -u
 
 # ---- the release -------------------------------------------------------------
@@ -61,12 +64,15 @@ finish() {   # finish <code> <word> <sentence>
 
 # What this run made and has not put in place yet, and only that: a
 # `status` or a second press that finds the lock held exits without
-# touching another run's files.
+# touching another run's files. Each a path of its own, quoted: a home
+# with a space in it is one path, never two.
 stage=""
-links=""
+cur_tmp=""
+prev_tmp=""
 cleanup() {
   if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
-  for l in $links; do rm -f "$l"; done
+  if [ -n "$cur_tmp" ] && [ -L "$cur_tmp" ]; then rm -f "$cur_tmp"; fi
+  if [ -n "$prev_tmp" ] && [ -L "$prev_tmp" ]; then rm -f "$prev_tmp"; fi
 }
 
 # roomy <folder>: false only when df says there is less than NEED_KB free.
@@ -95,6 +101,12 @@ digest_of() {
   d=${1%/nexthop-engine}
   d=${d##*/}
   case $d in *-*) printf '%s' "${d##*-}" ;; esac
+}
+# The version folder a link names, by its own name: `previous` made by hand
+# with an absolute target keeps the same folder as a relative one.
+folder_of() {
+  d=${1%/nexthop-engine}
+  printf '%s' "${d##*/}"
 }
 
 case $# in
@@ -132,11 +144,18 @@ if [ "$mode" = status ]; then
   fi
   have=""
   if [ -L "$current" ] && [ -f "$current" ] && [ -x "$current" ]; then
-    to=$(readlink "$current" 2>/dev/null)
+    to=$(readlink "$current" 2>/dev/null) || to=""
     have=$(version_of "$to")
   fi
   say "installed ${have:-none}"
-  [ -n "$have" ] && say "installed-sha256 $(digest_of "$to")"
+  if [ -n "$have" ]; then
+    rec=$(digest_of "$to")
+    say "installed-sha256 $rec"
+    # The bytes, not the name: a file that is not the build its folder
+    # names is said, and bin/agent will not run it.
+    got=$(sha256sum < "$current" 2>/dev/null) || got=""
+    if pinned "$rec" && [ "${got%% *}" = "$rec" ]; then say "installed-intact yes"; else say "installed-intact no"; fi
+  fi
   exit 0
 fi
 
@@ -146,7 +165,7 @@ trap 'exit 1' HUP INT TERM
 [ -n "$PIN" ] || finish 7 arch-not-supported "Nexthop's engine is built for x86_64 and 64-bit ARM (aarch64) Linux, and this computer is $machine"
 pinned "$PIN" || finish 11 unpinned "this Nexthop was released before its engine was published; nothing to install yet"
 command -v curl >/dev/null 2>&1 || finish 4 no-curl "this computer has no curl, which the download needs"
-for t in sha256sum mktemp; do
+for t in sha256sum mktemp flock; do
   command -v "$t" >/dev/null 2>&1 || finish 10 no-tool "this computer has no $t, which the install needs"
 done
 
@@ -157,33 +176,47 @@ digest_ok() {
   [ "${got%% *}" = "$PIN" ]
 }
 # switch: make the pinned version current with one rename, keep the one it
-# replaces as previous, and only then remove every other version. The
-# links are made under names of this run's own (its pid), so no other run
-# can take or remove one half-way; if keeping the one before fails,
-# nothing is removed.
+# replaces (`old`, read once the lock is held) as previous, and only then
+# remove every other version. The links are made under names of this
+# run's own (its pid), so no other run can take or remove one half-way. If
+# keeping the one before fails, or which one is kept cannot be read back,
+# nothing is removed: never a build that may be the only way back.
+keep_fails() {
+  printf 'install-engine: %s\n' "the new engine is current, but $1, so nothing was removed" >&2
+}
 switch() {
-  old=""
-  if [ -L "$current" ]; then old=$(readlink "$current" 2>/dev/null) || old=""; fi
   cur_tmp=$root/.current.new.$$
-  links="$links $cur_tmp"
   if ! ln -s "$target" "$cur_tmp" || ! mv -f "$cur_tmp" "$current"; then
     finish 1 failed "could not make the new engine current; the one before stays"
   fi
   if [ -n "$old" ] && [ "$old" != "$target" ]; then
     prev_tmp=$root/.previous.new.$$
-    links="$links $prev_tmp"
-    if ! ln -s "$old" "$prev_tmp" || ! mv -f "$prev_tmp" "$previous" \
-      || [ "$(readlink "$previous" 2>/dev/null)" != "$old" ]; then
-      printf 'install-engine: %s\n' "the new engine is current, but the one before could not be kept as previous, so nothing was removed" >&2
+    if ! ln -s "$old" "$prev_tmp" || ! mv -f "$prev_tmp" "$previous"; then
+      keep_fails "the one before could not be kept as previous"
       return 0
     fi
   fi
   kept=""
-  if [ -L "$previous" ]; then kept=$(readlink "$previous" 2>/dev/null) || kept=""; fi
+  if [ -L "$previous" ]; then
+    if ! kept=$(readlink "$previous") || [ -z "$kept" ]; then
+      keep_fails "which one is kept as previous could not be read"
+      return 0
+    fi
+  elif [ -e "$previous" ]; then
+    keep_fails "$previous is not a link"
+    return 0
+  fi
+  if [ -n "$old" ] && [ "$old" != "$target" ] && [ "$kept" != "$old" ]; then
+    keep_fails "previous does not name the one before"
+    return 0
+  fi
+  tf=$(folder_of "$target")
+  kf=""
+  [ -z "$kept" ] || kf=$(folder_of "$kept")
   for d in "$versions"/*; do
     [ -d "$d" ] || continue
-    rel=versions/${d##*/}/nexthop-engine
-    [ "$rel" = "$target" ] || [ "$rel" = "$kept" ] || rm -rf "$d"
+    f=${d##*/}
+    [ "$f" = "$tf" ] || { [ -n "$kf" ] && [ "$f" = "$kf" ]; } || rm -rf "$d"
   done
 }
 
@@ -197,16 +230,25 @@ mkdir -p "$versions" 2>/dev/null || {
   finish 1 failed "could not make $versions"
 }
 chmod 700 "$root" 2>/dev/null
-if command -v flock >/dev/null 2>&1; then
-  exec 9>"$root/.lock" || finish 1 failed "could not open $root/.lock"
-  flock -n 9 || finish 12 busy "another install of the engine is running"
+# Never unlocked: two presses (two bars, two monitors) at once would race
+# their switches.
+exec 9>"$root/.lock" || finish 1 failed "could not open $root/.lock"
+flock -n 9 || finish 12 busy "another install of the engine is running"
+
+# ---- what is current now ---------------------------------------------------------
+# Read once, before anything is fetched or changed: it is the one kept as
+# previous. A link that cannot be read stops here, with everything as it was.
+old=""
+if [ -L "$current" ]; then
+  old=$(readlink "$current") && [ -n "$old" ] \
+    || finish 1 failed "could not read which engine is current; nothing changed"
 fi
 
 # ---- already here? -------------------------------------------------------------
 # The pinned build in place and current: nothing to do. In place, checked,
 # and not current (the version kept from before): made current again.
 if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
-  if [ "$(readlink "$current" 2>/dev/null)" = "$target" ]; then
+  if [ "$old" = "$target" ]; then
     finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
   fi
   switch

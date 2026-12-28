@@ -118,7 +118,10 @@ What the plugin puts on your computer, and everything it does with it.
   64 MB, into a private folder, checked against the pinned digest before
   it is used for anything, then started once to say its version. A file
   that does not match is deleted and nothing changes. No pipe into a
-  shell, no root, no package manager.
+  shell, no root, no package manager. Each time it is started to
+  measure, its file is checked again against the digest its folder is
+  named by; one that does not match (a disk error, a file changed) is not
+  run, and the panel offers *Install engine again*.
 - **Where it goes.** `~/.local/share/nexthop-engine/`:
   `versions/<version>-<sha256>/nexthop-engine`, with `current` (the one
   that runs) and `previous` (the one before, kept). Its history and
@@ -129,13 +132,17 @@ What the plugin puts on your computer, and everything it does with it.
   --headless` as its own child when your desktop shell starts, starts it
   again if it stops (waiting longer each time), and the shell stops it when
   the shell stops. A reload of the shell (a theme change) leaves a gap of a
-  few seconds. It gives way to HopSense: it does not start while HopSense's
-  agent holds its lock, and stops within a minute of HopSense starting
-  (both may measure for up to that minute); the panel then offers *Use
-  HopSense*. It is bound to the shell's life (`--with-parent`): if the
-  shell is killed outright, the engine stops by itself. One left behind by
-  an older engine is found by its identity and stopped at the next start;
-  one the plugin cannot stop is named in the panel, not retried for ever.
+  few seconds. It gives way to HopSense by itself: it does not start while
+  HopSense's agent holds its lock, and, running, it looks once a minute
+  and before every speed check or peak test, so both may measure for up
+  to a minute after HopSense starts; then it stops and the panel offers
+  *Use HopSense*. The plugin never stops it for that. It is bound to the
+  shell's life (`--with-parent --parent-pid <the shell's pid>`): if the
+  shell is killed outright, even before the engine has looked, the engine
+  stops by itself. One left behind by an older engine is found by its
+  identity and stopped at the next start; one the plugin cannot stop is
+  named in the panel, not retried for ever. An engine too old for those
+  options is not started again and again: the panel offers *Update engine*.
 - **What it contacts.** What HopSense's agent contacts, as its own
   [EGRESS.md](https://github.com/x3me/hopsense/blob/main/EGRESS.md) lists
   (the probes, the hourly speed check, the peak test when you ask), less
@@ -143,7 +150,8 @@ What the plugin puts on your computer, and everything it does with it.
   no readings and nothing about you anywhere.
 - **Updates.** Only when a newer Nexthop pins a newer engine: the panel
   then says so and offers *Update engine*, the same checked download. A
-  failed update keeps the engine you had.
+  failed update keeps the engine you had, and until you press it the
+  engine you have keeps running, offline too.
 - **Removing it.** `omarchy plugin remove io.github.x3me.nexthop` stops it
   with the plugin (disabling the plugin does too). Then, once
   `pgrep -af /nexthop-engine/` prints nothing, its files go with
@@ -169,7 +177,11 @@ The first time the new plugin runs:
   until it has exited; the optional systemd unit, if you installed it, is
   turned off. Each is identified by its owner, its exact command line and
   its folder, never by name. The unit file stays where you put it; delete
-  `~/.config/systemd/user/nexthopd.service` if you like.
+  `~/.config/systemd/user/nexthopd.service` if you like. A `nexthopd` you
+  run from a checkout of your own is left alone; while it holds 0.2's lock
+  (one for your account, whichever folder it runs from), the new engine
+  does not start and no removal of 0.2's history is offered, and the panel
+  says so. Stop it, and the engine starts within a minute.
 - **History starts fresh, and the old one is left alone.** The new engine
   keeps its own in `~/.local/state/nexthop-engine/`; Nexthop 0.2's stays in
   `~/.local/state/nexthop/`, untouched (its rows cannot make the
@@ -187,7 +199,9 @@ The first time the new plugin runs:
   on live there (the Setup tab writes them). Checks on a phone's hotspot or
   a metered link stay off until you turn them on in Setup: 0.2's choices
   are not taken as consent to them. A HopSense you already run keeps its
-  own settings; nothing is written into it.
+  own settings: no 0.2 settings are imported into it (Nexthop still turns
+  its modules on there, in its own name, and hides HopSense's own icon, as
+  below).
 - **Access point names** now come from the engine's `access-points.csv`,
   the same format as Nexthop's inventory:
 
@@ -199,8 +213,9 @@ The first time the new plugin runs:
 starts, Nexthop reads HopSense instead, says so in the panel header and in
 Setup, and installs and runs nothing. It does not switch between the two on
 its own: if HopSense stops or is removed, the panel offers *Use Nexthop's
-engine*; if HopSense starts while the engine runs, the engine stops within
-a minute and the panel offers *Use HopSense*. Each keeps its own history and
+engine*; if HopSense starts while the engine runs, the engine finds it within
+a minute (sooner if a speed check was due) and stops itself, and the panel
+offers *Use HopSense*. Each keeps its own history and
 settings. With HopSense 0.1.97 or later its own tray icon is hidden in
 Nexthop's name while this widget is on the bar, said once, with *Show it*.
 
@@ -308,14 +323,15 @@ nobody once the panel is closed. History comes from short commands
 commands (`modules on|off`, `settings set`, `peak`). The shell never opens
 a file of the engine's.
 
-Six scripts in `bin/`, each plain POSIX sh:
+Seven scripts in `bin/`, each plain POSIX sh:
 
 | script | what it does |
 |---|---|
-| `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead |
-| `bin/install-engine` | on a press of *Install Nexthop's engine* or *Update engine* only: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed |
-| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, and waits until it has exited (exit 1 if one would not stop: no engine starts until it has); run at every shell start, and finds nothing once done |
-| `bin/hopsense-running` | says whether HopSense's agent holds its own lock, from the kernel's table of locks, taking nothing |
+| `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead; the engine's `run` only when its file is the build its folder names (else 65) |
+| `bin/install-engine` | on a press of *Install Nexthop's engine* or *Update engine* only: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed, and whether the installed file is intact |
+| `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, waits until it has exited, then reads 0.2's own lock (exit 1 if one would not stop, or the lock is still held: no engine starts until neither is so); run at every shell start, and finds nothing once done |
+| `bin/hopsense-running` | says whether HopSense's agent holds its own lock (through `bin/lock-held`) |
+| `bin/lock-held` | says whether a lock file is held, and by which pid, from the kernel's table of locks, taking nothing, creating nothing, following no link |
 | `bin/engine-orphans` | after the engine found its own lock held: names the holder, and stops one a killed shell left behind, by identity |
 | `bin/nexthop-update-check` | asks the repository you installed from whether a newer Nexthop exists (`git ls-remote`, read-only); once a day |
 

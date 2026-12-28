@@ -11,6 +11,9 @@
 // Only processes this harness started are ever pointed at; a nexthopd
 // anyone else runs on the machine (a developer's own, from another folder)
 // is reported `elsewhere` and left alone, which this test also checks.
+// 0.2's own lock is looked for under a state folder of this test's
+// (XDG_STATE_HOME), never the machine's: an impostor from another folder
+// takes it with flock as nexthopd does, then lets it go.
 
 const fs = require("fs");
 const os = require("os");
@@ -37,6 +40,20 @@ function pluginLike(name, modules) {
 }
 const ours = pluginLike("io.github.x3me.nexthop", ["nexthopd", "nexthopdx"]);
 const other = pluginLike("a-checkout-of-their-own", ["nexthopd"]);
+const stateHome = path.join(base, "state");
+const oldLock = path.join(stateHome, "nexthop", "nexthopd.lock");
+fs.mkdirSync(path.dirname(oldLock), { recursive: true });
+// A checkout of someone's own whose nexthopd holds 0.2's lock as 0.2 did
+// (flock, its pid written in), until SIGUSR1 lets it go; it runs on.
+const holderDir = path.join(base, "their-other-checkout");
+fs.mkdirSync(path.join(holderDir, "nexthopd"), { recursive: true });
+fs.writeFileSync(path.join(holderDir, "nexthopd", "__main__.py"),
+  "import fcntl, os, signal, time\n"
+  + "fd = os.open(os.environ['OLD_LOCK'], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)\n"
+  + "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+  + "os.ftruncate(fd, 0); os.write(fd, str(os.getpid()).encode())\n"
+  + "signal.signal(signal.SIGUSR1, lambda *a: fcntl.flock(fd, fcntl.LOCK_UN))\n"
+  + "while True: time.sleep(1)\n");
 
 const children = [];
 function start(argv0, args, cwd) {
@@ -80,7 +97,7 @@ function unitShow({ load = "loaded", active = "active", enabled = "enabled",
     + `start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n`;
 }
 
-function run(show) {
+function run(show, state, home) {
   fs.writeFileSync(log, "");
   const r = spawnSync("sh", [SCRIPT, ours], {
     encoding: "utf8",
@@ -88,6 +105,8 @@ function run(show) {
       PATH: fakeBin + ":" + process.env.PATH,
       SYSTEMCTL_LOG: log,
       UNIT_SHOW: show,
+      XDG_STATE_HOME: state === undefined ? stateHome : state,
+      HOME: home || process.env.HOME,
     }),
   });
   return { code: r.status, out: r.stdout.split("\n").filter(Boolean),
@@ -113,6 +132,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // 1. The unit is ours and running: turned off first, then the processes.
     let r = run(unitShow());
     equal(r.code, 0, "exit 0");
+    equal(r.out[r.out.length - 1], "old-lock free", "0.2's lock free, said last");
     equal(r.calls.includes("--user disable --now nexthopd.service"), true,
           "our unit is disabled and stopped");
     equal(r.out[0], "unit-stopped", "and said first");
@@ -180,7 +200,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const t0 = Date.now();
       const rr = spawnSync("sh", [SCRIPT, real], { encoding: "utf8",
         env: Object.assign({}, process.env, { PATH: fakeBin + ":" + process.env.PATH,
-                                              SYSTEMCTL_LOG: log, UNIT_SHOW: "" }) });
+                                              SYSTEMCTL_LOG: log, UNIT_SHOW: "", XDG_STATE_HOME: stateHome }) });
       const took = Date.now() - t0;
       const st = stateOf(c.pid);
       equal(rr.stdout.includes("stopped " + c.pid), true, name + ": said stopped");
@@ -191,8 +211,90 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       if (sig) equal(c.signalCode, sig, name + ": by " + sig);
     }
 
+    // 6. 0.2's lock, held by a nexthopd from another checkout (the lock is
+    //    one a user, not one a folder): left alone, and not confirmed; once
+    //    it lets the lock go, confirmed, while it runs on, still named.
+    const holder = spawn(py, ["-m", "nexthopd"], { cwd: fs.realpathSync(holderDir), stdio: "ignore",
+      env: Object.assign({}, process.env, { OLD_LOCK: oldLock }) });
+    children.push(holder);
+    await sleep(600);
+    r = run("");
+    equal(r.code, 1, "0.2's lock held elsewhere: exit 1");
+    equal(r.out.includes("elsewhere " + holder.pid) && r.out.includes("old-lock held " + holder.pid), true,
+          "named elsewhere, and as the lock's holder: " + JSON.stringify(r.out));
+    equal(alive(holder), true, "the holder is left alone");
+    holder.kill("SIGUSR1");
+    await sleep(400);
+    r = run("");
+    equal([r.code, r.out[r.out.length - 1]], [0, "old-lock free"], "the lock let go: confirmed");
+    equal(r.out.includes("elsewhere " + holder.pid) && alive(holder), true, "the holder still named, still running");
+    // A lock of another kind on it, a link where it goes, and a state
+    // folder that cannot be told from here.
+    const posix = spawn(py, ["-c", "import fcntl, os, time\n"
+      + "fd = os.open(os.environ['OLD_LOCK'], os.O_RDWR)\nfcntl.lockf(fd, fcntl.LOCK_EX)\ntime.sleep(60)\n"],
+      { stdio: "ignore", env: Object.assign({}, process.env, { OLD_LOCK: oldLock }) });
+    children.push(posix);
+    await sleep(500);
+    r = run("");
+    equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"], "a POSIX lock on it: unknown, not free");
+    posix.kill("SIGKILL");
+    await sleep(200);
+    const linked = path.join(base, "linked-state");
+    fs.mkdirSync(path.join(linked, "nexthop"), { recursive: true });
+    fs.symlinkSync(oldLock, path.join(linked, "nexthop", "nexthopd.lock"));
+    r = run("", linked);
+    equal([r.code, r.out[r.out.length - 1]], [0, "old-lock free"], "a link where the lock goes (0.2 never opens one): free");
+    r = run("", "relative/state");
+    equal([r.code, r.out[r.out.length - 1]], [1, "old-lock unknown"], "a relative XDG_STATE_HOME: unknown");
+    const home = path.join(base, "home");
+    fs.mkdirSync(path.join(home, ".local", "state", "nexthop"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".local", "state", "nexthop", "nexthopd.lock"), "");
+    const homeHolder = spawn("flock", ["-o", "-x", path.join(home, ".local", "state", "nexthop", "nexthopd.lock"),
+      "sleep", "30"], { stdio: "ignore" });
+    children.push(homeHolder);
+    await sleep(400);
+    r = run("", "", home);
+    equal([r.code, r.out[r.out.length - 1]], [1, "old-lock held " + homeHolder.pid],
+          "no XDG_STATE_HOME: ~/.local/state/nexthop's lock, read as such");
+
+    // 6b. Ours holds 0.2's lock, as every real nexthopd does: stopped first,
+    //     so the lock is free by the time it is read, and confirmed at once.
+    {
+      const dir = path.join(base, "locked", "io.github.x3me.nexthop");
+      fs.mkdirSync(path.join(dir, "nexthopd"), { recursive: true });
+      fs.copyFileSync(path.join(holderDir, "nexthopd", "__main__.py"), path.join(dir, "nexthopd", "__main__.py"));
+      const real = fs.realpathSync(dir);
+      const c = spawn(py, ["-m", "nexthopd"], { cwd: real, stdio: "ignore",
+        env: Object.assign({}, process.env, { OLD_LOCK: oldLock }) });
+      children.push(c);
+      await sleep(600);
+      const rr = spawnSync("sh", [SCRIPT, real], { encoding: "utf8",
+        env: Object.assign({}, process.env, { PATH: fakeBin + ":" + process.env.PATH,
+                                              SYSTEMCTL_LOG: log, UNIT_SHOW: "", XDG_STATE_HOME: stateHome }) });
+      const lines = rr.stdout.split("\n").filter(Boolean);
+      equal([rr.status, lines.includes("stopped " + c.pid), lines[lines.length - 1]], [0, true, "old-lock free"],
+            "ours holding 0.2's lock: stopped, then the lock read free: " + JSON.stringify(lines));
+    }
+
+    // 7. A TERM refused is not a process gone: still, exit 1, left running.
+    //    `kill` is a regular builtin, so a function of that name outranks it.
+    {
+      const dir = path.join(base, "refused", "io.github.x3me.nexthop");
+      fs.mkdirSync(path.join(dir, "nexthopd"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "nexthopd", "__main__.py"), "import time\ntime.sleep(120)\n");
+      const real = fs.realpathSync(dir);
+      const c = start(py, ["-m", "nexthopd"], real);
+      await sleep(500);
+      const rr = spawnSync("sh", ["-c", 'kill() { return 1; }; . "$0"', SCRIPT, real], { encoding: "utf8",
+        env: Object.assign({}, process.env, { PATH: fakeBin + ":" + process.env.PATH,
+                                              SYSTEMCTL_LOG: log, UNIT_SHOW: "", XDG_STATE_HOME: stateHome }) });
+      equal(rr.status, 1, "a refused TERM: exit 1");
+      equal(rr.stdout.split("\n").includes("still " + c.pid), true, "a refused TERM: still " + JSON.stringify(rr.stdout));
+      equal(alive(c), true, "a refused TERM: it runs on, never taken for gone");
+    }
+
     console.log("retire ok — by owner, exact argv, folder and start time; unit by folder and argv;"
-      + " waits for the exit"
+      + " waits for the exit; 0.2's lock held elsewhere, then let go; a refused TERM"
       + (otherUser ? "; another user's daemon left alone" : " (the other-user case runs as root only)"));
   } finally {
     for (const c of children) if (alive(c)) c.kill("SIGKILL");

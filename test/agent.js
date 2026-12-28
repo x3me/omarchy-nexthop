@@ -17,6 +17,8 @@ const names = [
   "settingSwitch", "trayHiddenByNexthop", "BANDS", "rowBand", "hasIndex", "thinHour",
   "bandCells", "SOURCES", "sourceName", "ENGINE_RUN_ARGS", "engineExit", "engineBackoff",
   "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord", "lockAnswer", "orphanFacts", "carryOver", "reportCopyable",
+  "engineRunArgs", "flagRejected", "ENGINE_EXIT_PARENT", "EXIT_DAMAGED", "clipboardText", "carryDue", "oldEngineWords",
+  "engineStatus", "engineDamaged",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -229,9 +231,22 @@ equal(A.moduleOf(modules, "nope"), null, "an unknown one");
 // ---- the session's source and the engine's exits ---------------------------------------
 equal(A.ENGINE_RUN_ARGS, ["run", "--headless", "--with-parent"],
       "the engine is run headless, bound to the life of the shell that runs it");
+equal(A.engineRunArgs(4242), ["run", "--headless", "--with-parent", "--parent-pid", "4242"],
+      "the shell names itself as the parent the engine must find");
+equal([A.engineRunArgs(undefined), A.engineRunArgs(0), A.engineRunArgs(-3), A.engineRunArgs(1.5), A.engineRunArgs("x")]
+        .map((a) => a[a.length - 1]), ["0", "0", "0", "0", "0"],
+      "no pid known: 0, which no parent is (the engine exits 5, or names the flag; never a guess)");
 equal([A.engineExit(127), A.engineExit(3), A.engineExit(4), A.engineExit(0), A.engineExit(1), A.engineExit(101)],
       ["missing", "waiting", "yielded", "failed", "failed", "failed"], "engine exits");
-equal([A.ENGINE_EXIT_LOCKED, A.ENGINE_EXIT_YIELD], [3, 4], "the engine's own codes (its yielding.rs)");
+equal([A.engineExit(5), A.engineExit(65), A.engineExit(2, true), A.engineExit(2, false), A.engineExit(2)],
+      ["parent-gone", "damaged", "incompatible", "failed", "failed"],
+      "exit 5, bytes that fail their digest, and a usage error naming our flag");
+equal([A.ENGINE_EXIT_LOCKED, A.ENGINE_EXIT_YIELD, A.ENGINE_EXIT_PARENT], [3, 4, 5], "the engine's own codes (yielding.rs, parent.rs)");
+equal(A.EXIT_DAMAGED, 65, "bin/agent's refusal");
+equal(["error: unexpected argument '--parent-pid' found", "error: unexpected argument '--with-parent' found",
+       "  error: invalid value 'x' for '--parent-pid <PID>': invalid digit", "For more information, try '--help'.",
+       "error: unexpected argument '--server' found", "the engine says '--parent-pid'", ""].map(A.flagRejected),
+      [true, true, true, false, false, false, false], "an engine too old for its arguments, by clap's own line");
 equal([1, 2, 3, 6, 9].map((n) => A.engineBackoff("waiting", n)), [1000, 2000, 4000, 30000, 30000],
       "a held lock: tried again soon, at most every 30 s");
 equal([1, 2, 6, 9].map((n) => A.engineBackoff("failed", n)), [2000, 4000, 60000, 60000],
@@ -254,6 +269,17 @@ equal(A.orphanFacts("owned 12\nelsewhere 34\nstopped 56\nstill 78\nstill x\nnois
       { owned: [12], elsewhere: [34], stopped: [56], still: [78] }, "who holds the engine's lock");
 equal(A.waitingWords("not-running", "engine", "old-running").head, "WAITING FOR THE OLD ENGINE", "nexthopd not gone");
 equal(A.waitingWords("not-running", "engine", "elsewhere").head, "ENGINE RUNNING ELSEWHERE", "held elsewhere, no reading");
+equal(["incompatible", "damaged", "parent-gone"].map((e) => A.waitingWords("not-running", "engine", e).head),
+      ["UPDATE THE ENGINE", "INSTALL THE ENGINE AGAIN", "ENGINE NOT RUNNING"], "the exits that wait for a press");
+{
+  const a64 = "a".repeat(64);
+  const st = (intact) => A.engineStatus(`pinned 0.1.98\npinned-sha256 ${a64}\ninstalled 0.1.98\ninstalled-sha256 ${a64}\n` + intact);
+  equal([st("installed-intact no").installedIntact, st("installed-intact yes").installedIntact, st("").installedIntact,
+         st("installed-intact maybe").installedIntact], ["no", "yes", "", ""], "status: intact by the bytes");
+  equal([A.engineDamaged(st("installed-intact no")), A.engineDamaged(st("installed-intact yes")), A.engineDamaged(st("")),
+         A.engineDamaged(A.engineStatus("installed none\ninstalled-intact no"))], [true, false, false, false],
+        "damaged: only a file that is there and not its own build");
+}
 
 // ---- Nexthop 0.2's settings, carried once ------------------------------------------------
 {
@@ -278,14 +304,37 @@ equal(A.waitingWords("not-running", "engine", "elsewhere").head, "ENGINE RUNNING
 equal([A.reportCopyable(0, "report", 3, 3), A.reportCopyable(0, "report", 3, 4), A.reportCopyable(1, "report", 3, 3),
        A.reportCopyable(0, "", 3, 3)], [true, false, false, false],
       "Copy report: only a whole report, still under the source it was asked of");
+// A clipboard that starts late: the report came back under source 3, the
+// source became 4 before wl-copy started. At the write, nothing.
+{
+  const asked = 3;
+  const read = A.reportCopyable(0, "report A", asked, 3);
+  const atStart = A.clipboardText("report A", asked, 4);
+  equal([read, atStart, A.clipboardText("report A", asked, 3), A.clipboardText("", 3, 3), A.clipboardText(null, 3, 3)],
+        [true, null, "report A", null, null], "Copy report: asked again as wl-copy starts; a switch in between copies nothing");
+}
+equal([A.carryDue(true, "engine", {}, false), A.carryDue(true, "engine", {}, true), A.carryDue(true, "hopsense", {}, false),
+       A.carryDue(false, "engine", {}, false), A.carryDue(true, "engine", null, false), A.carryDue(true, "", {}, false)],
+      [true, false, false, false, false, false],
+      "the carry is owed while the engine is read with its settings and it is not done: nothing about the note");
 
 // ---- the old engine ---------------------------------------------------------------------
-equal(A.retireFacts(""), { stopped: 0, still: 0, stillPids: [], elsewhere: 0, unitOff: false, unitKept: false },
-      "nothing found");
-equal(A.retireFacts("unit-stopped\nstopped 4242\n"),
-      { stopped: 1, still: 0, stillPids: [], elsewhere: 0, unitOff: true, unitKept: false }, "the unit and its daemon");
-equal(A.retireFacts("unit-off\nelsewhere 7\nunit-kept\n"),
-      { stopped: 0, still: 0, stillPids: [], elsewhere: 1, unitOff: true, unitKept: true }, "what was left alone");
+equal(A.retireFacts(""), { stopped: 0, still: 0, stillPids: [], elsewhere: 0, elsewherePids: [], unitOff: false, unitKept: false,
+                           oldLock: "unknown", oldLockPid: 0 },
+      "nothing found, and nothing said of 0.2's lock: unknown");
+equal(A.retireFacts("unit-stopped\nstopped 4242\nold-lock free\n"),
+      { stopped: 1, still: 0, stillPids: [], elsewhere: 0, elsewherePids: [], unitOff: true, unitKept: false,
+        oldLock: "free", oldLockPid: 0 }, "the unit and its daemon, and the lock free");
+equal(A.retireFacts("unit-off\nelsewhere 7\nunit-kept\nold-lock held 7\n"),
+      { stopped: 0, still: 0, stillPids: [], elsewhere: 1, elsewherePids: [7], unitOff: true, unitKept: true,
+        oldLock: "held", oldLockPid: 7 }, "what was left alone, holding 0.2's lock");
+equal(["old-lock unknown", "old-lock held x", "old-lock held", "old-lock maybe", "old-lock held 7 8"].map((l) => A.retireFacts(l).oldLock),
+      ["unknown", "unknown", "unknown", "unknown", "unknown"], "a lock line it cannot read: unknown, never free");
+equal(A.oldEngineWords(A.retireFacts("elsewhere 7\nold-lock held 7\n")).indexOf("another folder (pid 7)") > 0, true,
+      "words: a nexthopd from another folder, named and left alone");
+equal(A.oldEngineWords(A.retireFacts("still 9\nold-lock held 9\n")).indexOf("has not stopped (pid 9)") > 0, true,
+      "words: one of ours that would not stop");
+equal(/cannot name/.test(A.oldEngineWords(A.retireFacts("old-lock unknown\n"))), true, "words: a lock nobody can name");
 equal(A.retireFacts("still 4242\n").still, 1, "one that would not stop");
 equal(A.retireFacts("still 4242\nstill x\n").stillPids, [4242], "and its pid, a number only");
 equal(A.retireFacts(null).stopped, 0, "no output");
