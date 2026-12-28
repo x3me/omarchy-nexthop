@@ -13,10 +13,16 @@ BarWidget {
   id: root
   moduleName: "io.github.x3me.nexthop"
 
+  // The plugin's own folder, one up from this one: the QML and JavaScript
+  // live in a folder named for the release that last changed them (ui031/),
+  // because the shell reuses a component it has already compiled at the
+  // same URL, so an update that kept the names went on running the old code
+  // until the shell restarted. bin/, the manifest and every path a script
+  // is given stay at the plugin's root.
   // A URL, not a path: percent-encoded, so a space in the way becomes %20.
   // Decode before it is used as a filesystem path.
   readonly property string pluginDir:
-    decodeURIComponent(Qt.resolvedUrl(".").toString())
+    decodeURIComponent(Qt.resolvedUrl("..").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
   // Every call goes through bin/agent, naming this session's source: Nexthop's
   // engine or HopSense, fixed arguments, 127 when that one is not there.

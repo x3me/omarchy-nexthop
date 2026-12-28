@@ -65,9 +65,9 @@ const COMMENT = /\/\/\s*nf-([a-z]+-[a-z0-9_]+)/;
 
 function commentedGlyphs() {
   const out = [];
-  for (const f of fs.readdirSync(REPO).sort()) {
-    if (!f.endsWith(".qml") && !f.endsWith(".js")) continue;
-    const lines = fs.readFileSync(path.join(REPO, f), "utf8").split("\n");
+  const UI = require("./ui");
+  for (const f of UI.files) {
+    const lines = UI.read(f).split("\n");
     lines.forEach((line, n) => {
       const chars = line.match(PUA) || [];
       const claim = COMMENT.exec(line);

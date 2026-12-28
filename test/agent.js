@@ -7,7 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const src = fs.readFileSync(path.join(__dirname, "..", "agent.js"), "utf8");
+const src = require("./ui").read("agent.js");
 const names = [
   "CONTRACT", "MIN_AGENT", "MAX_LINE", "STALE_AFTER_S", "parseLine", "parseDoc",
   "versionAtLeast", "exitStatus", "handshake", "isStale", "netState", "isDown",

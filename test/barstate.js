@@ -3,7 +3,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const src = fs.readFileSync(path.join(__dirname, "..", "barstate.js"), "utf8");
+const src = require("./ui").read("barstate.js");
 const B = new Function(src +
   "\nreturn {stateGlyph: stateGlyph, knownState: knownState, contrast: contrast, readable: readable};")();
 

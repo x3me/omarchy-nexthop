@@ -691,7 +691,7 @@ for (const [rc, code, word] of [
 
 // ---- the panel's table is the script's ------------------------------------------------------------
 {
-  const src = fs.readFileSync(path.join(REPO, "agent.js"), "utf8");
+  const src = require("./ui").read("agent.js");
   const names = ["INSTALL_STAGES", "INSTALL_EXITS", "installStage", "installOutcome", "installFound",
     "installStageWords", "installWords", "engineStatus", "engineBehind"];
   const A = new Function(src + "\nreturn {" + names.map((x) => x + ": " + x).join(", ") + "};")();
@@ -731,11 +731,12 @@ for (const [rc, code, word] of [
 
 // ---- only a press runs it --------------------------------------------------------------------------
 {
-  const qml = fs.readdirSync(REPO).filter((f) => f.endsWith(".qml"));
+  const UI = require("./ui");
+  const qml = UI.files.filter((f) => f.endsWith(".qml"));
   const calls = [];
   const refs = [];
   for (const f of qml) {
-    const lines = fs.readFileSync(path.join(REPO, f), "utf8").split("\n");
+    const lines = UI.read(f).split("\n");
     lines.forEach((l, i) => {
       if (/\binstallEngine\s*\(/.test(l) && !/function installEngine\s*\(/.test(l)) calls.push(`${f}:${i + 1}: ${l.trim()}`);
       if (/install-engine/.test(l) && !/objectName/.test(l) && !/^\s*\/\//.test(l)) refs.push(`${f}:${i + 1}: ${l.trim()}`);
@@ -746,10 +747,10 @@ for (const [rc, code, word] of [
   const installs = refs.filter((r) => !/"status"/.test(r));
   check(installs.length === 1 && /^BarWidget\.qml:/.test(installs[0]), "press: one process installs", JSON.stringify(refs));
   check(refs.filter((r) => /"status"/.test(r)).every((r) => /^BarWidget\.qml:/.test(r)), "press: status asked from the bar entry only");
-  const card = fs.readFileSync(path.join(REPO, "AgentCard.qml"), "utf8");
+  const card = UI.read("AgentCard.qml");
   check(/TapHandler \{\s*enabled: button\.active\s*onTapped: button\.activated\(\)/.test(card),
     "press: the button acts on a tap only");
-  const panel = fs.readFileSync(path.join(REPO, "Panel.qml"), "utf8");
+  const panel = UI.read("Panel.qml");
   const ipc = panel.slice(panel.indexOf("IpcHandler"));
   check(!/install/i.test(ipc.slice(0, ipc.indexOf("\n  }") + 1)), "press: no IPC command installs");
 }

@@ -5,9 +5,9 @@
 
 const fs = require("fs");
 const path = require("path");
-const src = fs.readFileSync(path.join(__dirname, "..", "EventsTab.qml"), "utf8");
-const wifiSrc = fs.readFileSync(path.join(__dirname, "..", "WifiTab.qml"), "utf8");
-const agentSrc = fs.readFileSync(path.join(__dirname, "..", "agent.js"), "utf8");
+const src = require("./ui").read("EventsTab.qml");
+const wifiSrc = require("./ui").read("WifiTab.qml");
+const agentSrc = require("./ui").read("agent.js");
 
 function extract(name, text = src) {
   const start = text.indexOf("function " + name + "(");

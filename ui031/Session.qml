@@ -35,9 +35,12 @@ Item {
   property bool supervise: false
 
   readonly property string pluginDir: {
-    // A URL, not a path: percent-encoded, so decode before it is used as
-    // a filesystem path or a space in the way becomes %20.
-    var url = decodeURIComponent(Qt.resolvedUrl(".").toString())
+    // The plugin's root, one up from the UI's folder (BarWidget says why):
+    // bin/nexthop-retire is given this folder, the one 0.2's nexthopd ran
+    // from, never the UI's. A URL, not a path: percent-encoded, so decode
+    // before it is used as a filesystem path or a space in the way becomes
+    // %20.
+    var url = decodeURIComponent(Qt.resolvedUrl("..").toString())
     return url.replace(/^file:\/\//, "").replace(/\/$/, "")
   }
   readonly property string agentBin: pluginDir + "/bin/agent"
@@ -157,6 +160,7 @@ Item {
   }
 
   Component.onCompleted: {
+    if (root.supervise) console.info("nexthop: " + Agent.uiTag() + ", session")
     root.st = Logic.initialState(root.supervise)
     root.act(Logic.onStart(root.st))
   }

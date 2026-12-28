@@ -30,9 +30,8 @@ function stripComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'\\])\/\/.*$/gm, "$1");
 }
 
-const files = fs.readdirSync(REPO)
-  .filter((f) => f.endsWith(".qml") || f.endsWith(".js"))
-  .map((f) => ({ name: f, text: stripComments(fs.readFileSync(path.join(REPO, f), "utf8")) }));
+const UI = require("./ui");
+const files = UI.files.map((f) => ({ name: f, text: stripComments(UI.read(f)) }));
 
 const JS_MEMBERS = new Set(["length", "filter", "map", "toFixed", "indexOf", "slice",
                             "reverse", "concat", "join", "push", "split", "replace"]);

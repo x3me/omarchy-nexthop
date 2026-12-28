@@ -7,7 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const src = fs.readFileSync(path.join(__dirname, "..", "loss.js"), "utf8");
+const src = require("./ui").read("loss.js");
 const L = new Function(src + "\nreturn { LOSS_STEPS, lossStep, lossWords, lossFills, lightness };")();
 
 let failures = 0;

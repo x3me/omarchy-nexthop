@@ -135,7 +135,7 @@ const alive = (c) => c.exitCode === null && c.signalCode === null;
 // and facts, as Session.qml does. Confirmed (retire "ok") is what lets the
 // engine start and the panel offer 0.2's removal (Panel.qml's
 // switchNoteDue reads it; test/session.js holds that wiring).
-const load = (f, names) => new Function(fs.readFileSync(path.join(REPO, f), "utf8")
+const load = (f, names) => new Function(require("./ui").read(f)
   + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 const L = load("sessionlogic.js", ["initialState", "onStart", "onRetired", "onProbe"]);
 const A = load("agent.js", ["retireFacts"]);

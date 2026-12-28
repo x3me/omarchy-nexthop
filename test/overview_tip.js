@@ -10,7 +10,7 @@ if (process.env.TZ !== "UTC") {
 
 const fs = require("fs");
 const path = require("path");
-const src = fs.readFileSync(path.join(__dirname, "..", "OverviewTab.qml"), "utf8");
+const src = require("./ui").read("OverviewTab.qml");
 
 function extract(name, text = src) {
   const start = text.indexOf("function " + name + "(");

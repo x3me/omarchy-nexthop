@@ -10,7 +10,8 @@ const fs = require("fs");
 const path = require("path");
 
 const REPO = path.join(__dirname, "..");
-const read = (f) => fs.readFileSync(path.join(REPO, f), "utf8");
+const UI = require("./ui");
+const read = UI.read;
 const load = (f, names) => new Function(read(f) + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 const L = load("sessionlogic.js", ["LOCK_TRIES", "initialState", "onStart", "onRetired", "onProbe", "onExit",
   "onOrphans", "onTimer", "useHopSense", "useEngine", "restartEngine"]);
@@ -239,6 +240,18 @@ check(JSON.stringify(commands) === JSON.stringify([
   'command: ["sh", root.pluginDir + "/bin/engine-orphans"]',
   'command: ["sh", root.agentBin, "engine"].concat(root.runArgs)',
 ]), "Session.qml runs the three helpers and the engine, nothing else", commands);
+// The UI lives in a folder of its own (test/ui.js); the plugin's root, where
+// bin/ is and where 0.2's nexthopd ran, is one up. Retirement is given the
+// root: given the UI's folder, the real old daemon would look like one from
+// another checkout and be left running.
+for (const f of ["BarWidget.qml", "Panel.qml", "Session.qml"]) {
+  const c = code(f);
+  check(/readonly property string pluginDir:[\s\S]{0,120}?decodeURIComponent\(Qt\.resolvedUrl\("\.\."\)\.toString\(\)\)/.test(c),
+    `${f}: the plugin's root is one up from the UI's folder`);
+}
+for (const f of UI.files.filter((x) => x.endsWith(".qml")))
+  check(!/Qt\.resolvedUrl\("\.\/?"\)/.test(code(f)), `${f}: no path is taken from the UI's own folder`);
+check(UI.REL !== "." && /^ui\d+$/.test(UI.REL), "the UI is in a folder of its own, named for its release", UI.REL);
 check(/^import Quickshell$/m.test(session)
   && /readonly property var runArgs: Agent\.engineRunArgs\(Quickshell\.processId\)/.test(session),
   "the engine is told this shell's own pid as its parent");
@@ -279,7 +292,7 @@ check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hos
   "the old history's removal is offered only once nexthopd is confirmed gone");
 check(code("SwitchCard.qml").includes('text: "rm -r " + Agent.shellWord(card.panel.stateDir)'),
   "the removal line is the exact path, quoted when it needs to be");
-for (const f of fs.readdirSync(REPO).filter((x) => x.endsWith(".qml")))
+for (const f of UI.files.filter((x) => x.endsWith(".qml")))
   check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
 check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
   && /if \(!Agent\.reportCopyable\(code, reportRead\.out, root\.reportGen, root\.readGen\)\)/.test(panel)

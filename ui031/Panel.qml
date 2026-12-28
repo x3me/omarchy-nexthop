@@ -98,10 +98,11 @@ Panel {
     var h = root.homeDir
     return h && p.indexOf(h + "/") === 0 ? "~" + p.slice(h.length) : p
   }
+  // The plugin's root, one up from the UI's folder (BarWidget says why).
   // A URL, not a path: percent-encoded, so decode before it is used as a
   // filesystem path — the same form BarWidget and Service use.
   readonly property string pluginDir:
-    decodeURIComponent(Qt.resolvedUrl(".").toString())
+    decodeURIComponent(Qt.resolvedUrl("..").toString())
       .replace(/^file:\/\//, "").replace(/\/$/, "")
   // Every call names this session's source (bin/agent's first argument),
   // and carries the bar entry's reset number: an answer that comes back
@@ -500,6 +501,7 @@ Panel {
     if (!oldDataProc.running && oldData === "") oldDataProc.running = true
   }
   Component.onCompleted: {
+    console.info("nexthop: " + Agent.uiTag() + ", panel")
     if (agentReady) { requestModules(); oldDataProc.running = true }
     if (carryDue) Qt.callLater(carryOverSettings)
   }

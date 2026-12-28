@@ -88,7 +88,7 @@ const MARKETPLACE_PIPE = new RegExp("\\b(?:" + W("cu", "rl") + "|" + W("wg", "et
 // The one file that downloads, and the files whose words describe or test
 // it; the download tool's name anywhere else is a finding.
 const DOWNLOADER = "bin/install-engine";
-const TOOL_NAMED = new Set([DOWNLOADER, "README.md", "agent.js", "test/install_engine.js"]);
+const TOOL_NAMED = new Set([DOWNLOADER, "README.md", require("./ui").REL + "/agent.js", "test/install_engine.js"]);
 const TOOL = new RegExp("\\b" + W("cu", "rl") + "\\b");
 const BASELINE = [
   [MARKETPLACE_PIPE, "the marketplace's download-to-shell pattern"],
@@ -123,6 +123,21 @@ for (const p of tracked) {
 for (const f of fs.readdirSync(path.join(REPO, "bin"))) {
   const head = fs.readFileSync(path.join(REPO, "bin", f), "utf8").split("\n")[0];
   if (head !== "#!/bin/sh") problems.push(`bin/${f}: not a /bin/sh script (${head})`);
+}
+
+// The UI's folder is named for the release its code is from (agent.js's
+// UI_RELEASE, which the shell's log names), never newer than the plugin, and
+// every one of its .qml and .js files is among the files scanned above.
+{
+  const UI = require("./ui");
+  const rel = (/var UI_RELEASE = "(\d+\.\d+\.\d+)";/.exec(UI.read("agent.js")) || [])[1] || "";
+  if (UI.REL !== "ui" + rel.replace(/\./g, ""))
+    problems.push(`ui: the folder ${UI.REL} is not named for UI_RELEASE ${rel || "(none)"}`);
+  const num = (v) => v.split(".").map(Number).reduce((a, x) => a * 1000 + x, 0);
+  if (rel && num(rel) > num(m.version)) problems.push(`ui: UI_RELEASE ${rel} is newer than the manifest's ${m.version}`);
+  const seen = new Set(tracked.map((p) => path.relative(REPO, p)));
+  for (const f of UI.files)
+    if (!seen.has(UI.REL + "/" + f)) problems.push(`ui: ${UI.REL}/${f} is not among the files published and scanned`);
 }
 
 if (scanned < 20) {

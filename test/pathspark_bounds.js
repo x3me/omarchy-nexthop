@@ -11,8 +11,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const src = fs.readFileSync(
-  path.join(__dirname, "..", "pathspark.js"), "utf8");
+const src = require("./ui").read("pathspark.js");
 const Spark = new Function(
   src + "\nreturn { draw: draw, slots: slots, sharedMax: sharedMax };")();
 
