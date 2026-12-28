@@ -301,8 +301,8 @@ check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hos
     && /copyCmd\.text = card\.removal/.test(sw) && /command: \["wl-copy"\]/.test(sw)
     && (sw.match(/command:/g) || []).length === 1,
     "the removal is behind details, copied, never run");
-  check(/\(card\.panel\.planCarried \? " · plan carried over" : ""\)/.test(sw) && !/carried over" :/.test(sw.replace(/planCarried \? " · plan carried over"/, "")),
-    "the plan is said carried only on the panel's word that its writes succeeded");
+  check(/\(card\.panel\.planCarried !== "" \? " · " \+ card\.panel\.planCarried : ""\)/.test(sw) && !/plan carried over/.test(sw),
+    "the plan is said carried only in the panel's words for what its writes carried");
 }
 for (const f of UI.files.filter((x) => x.endsWith(".qml")))
   check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
@@ -366,6 +366,14 @@ check(/return Agent\.oldEngineWords\(card\.host \? card\.host\.retireFacts : nul
 check(/visible: !card\.needsInstall && !card\.needsUpdate && !card\.yielded\s*label: "󰑐 Check again"/.test(card)
   && /onActivated: if \(card\.host\) card\.host\.checkAgain\(\)/.test(card) && !/useEngine\(\)\s*\n\s*card\.host\.checkAgain/.test(card),
   "no Check again on the card of an engine that gave way, and Check again never switches the source");
+// The manifest's own memory says what the carry carries, and never the
+// hotspot choice (it is not carried: 0.2's "go easy" off is no consent).
+{
+  const mf = JSON.parse(require("fs").readFileSync(require("path").join(REPO, "manifest.json"), "utf8"));
+  const d = (mf.barWidget.schema.find((e) => e.key === "settingsCarried") || {}).description || "";
+  check(/plan speeds and the speed check's interval/.test(d) && /never the hotspot choice/.test(d) && !/hotspot choice of/.test(d),
+    "the manifest says the carry is the plan and the interval, never the hotspot choice", d);
+}
 // The bar says a missing step beside its gauge, from the same words as the
 // panel's header; the panel's told line is the count; "Setup" still reaches
 // the tab now named Settings.
@@ -404,9 +412,9 @@ const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.ind
 check(/if \(writes === null\) return/.test(carry) && (carry.match(/writeSetting\("settingsCarried", true\)/g) || []).length === 2
   && /if \(left > 0\) return\s*root\.carrying = false\s*if \(failed\) return\s*root\.writeSetting\("settingsCarried", true\)/.test(carry),
   "the carry-over is marked done only when there was nothing to write, or every write succeeded");
-check(/var plan = writes\.some\(function \(w\) \{ return w\[0\] === "plan_down_mbps" \|\| w\[0\] === "plan_up_mbps" \}\)/.test(carry)
-  && /if \(failed\) return\s*root\.writeSetting\("settingsCarried", true\)\s*if \(plan\) root\.planCarried = true/.test(carry)
-  && (panel.match(/planCarried = true/g) || []).length === 1 && /root\.carrying = false\s*root\.planCarried = false/.test(panel),
+check(/var planWords = Agent\.planCarriedWords\(writes\)/.test(carry)
+  && /if \(failed\) return\s*root\.writeSetting\("settingsCarried", true\)\s*root\.planCarried = planWords/.test(carry)
+  && (panel.match(/root\.planCarried = /g) || []).length === 2 && /root\.carrying = false\s*root\.planCarried = ""/.test(panel),
   "\"plan carried over\" only after plan writes that all succeeded, under the source they were made to");
 check(/Agent\.carryOver\(/.test(carry) && !/metered_checks/.test(carry), "the carry-over's writes are agent.js carryOver's alone");
 

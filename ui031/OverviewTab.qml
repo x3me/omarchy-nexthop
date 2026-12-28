@@ -432,7 +432,7 @@ Column {
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
         text: Agent.meteredCare(tab.live) ? "not on a phone's hotspot"
-          : tab.panel.speedArmed ? Agent.speedCost(tab.live) + (Agent.tethered(tab.live) ? " of mobile data" : " on a metered link")
+          : tab.panel.speedArmed ? Agent.speedCost(tab.live) + (Agent.tethered(tab.live) ? " of mobile data" : " if this link is metered")
           : Agent.speedCost(tab.live)
         color: tab.panel.speedArmed ? tab.panel.warnTone : tab.panel.dim
         font.family: tab.panel.fontFamily

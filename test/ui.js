@@ -31,4 +31,49 @@ if (REL !== ".") {
 const uiPath = (f) => path.join(UI, f);
 const read = (f) => fs.readFileSync(uiPath(f), "utf8");
 
-module.exports = { REPO, UI, REL, files, uiPath, read };
+// Fresh against what users have: the UI's folder is either the published
+// one with every file unchanged, or one no published release ever had. The
+// last published tree is `origin/main` (what `omarchy plugin update`
+// fetches), never the previous development commit. `pub`: { rel (its UI
+// folder), file(name) → its text there or null, names() → its .qml/.js
+// files, ever(rel) → whether any published release had that folder }.
+// Returns the problems, [] when fresh.
+function freshness(cur, pub) {
+  const out = [];
+  if (cur.rel === pub.rel) {
+    const changed = [];
+    for (const f of cur.names) if (pub.file(f) !== cur.text(f)) changed.push(f);
+    for (const f of pub.names()) if (!cur.names.includes(f)) changed.push(f + " (removed)");
+    if (changed.length)
+      out.push(`ui: ${changed.join(", ")} changed in ${cur.rel}/ since the published tree: a release that `
+        + "changes the UI moves it to a fresh folder (ui0NN/, both entry points, UI_RELEASE), or "
+        + "`omarchy plugin update` leaves the shell running the old code");
+  } else if (pub.ever(cur.rel)) {
+    out.push(`ui: ${cur.rel}/ was a published release's UI folder: a shell that ran it keeps its code; take a new one`);
+  }
+  return out;
+}
+
+// The published tree through git, or null where there is none to compare
+// with (a shallow clone, a tree with no origin).
+function publishedTree(repo) {
+  const { spawnSync } = require("child_process");
+  const git = (args) => spawnSync("git", ["-C", repo].concat(args), { encoding: "utf8" });
+  if (git(["rev-parse", "--verify", "-q", "origin/main^{commit}"]).status !== 0) return null;
+  let rel = ".";
+  try {
+    rel = path.posix.dirname(JSON.parse(git(["show", "origin/main:manifest.json"]).stdout).entryPoints.barWidget);
+  } catch (e) { return null; }
+  const at = (f) => (rel === "." ? f : rel + "/" + f);
+  return {
+    rel,
+    file: (f) => { const r = git(["show", "origin/main:" + at(f)]); return r.status === 0 ? r.stdout : null; },
+    names: () => {
+      const r = git(["ls-tree", "--name-only", rel === "." ? "origin/main" : "origin/main:" + rel]);
+      return r.status === 0 ? r.stdout.split("\n").filter((x) => /\.(qml|js)$/.test(x)) : [];
+    },
+    ever: (r) => r !== "." && git(["log", "-1", "--format=%H", "origin/main", "--", r]).stdout.trim() !== "",
+  };
+}
+
+module.exports = { REPO, UI, REL, files, uiPath, read, freshness, publishedTree };

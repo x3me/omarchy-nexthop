@@ -398,6 +398,11 @@ Column {
   // at most: the next can run at 14:05.").
   readonly property var peakModule: Agent.moduleOf(panel.modulesData, "peak")
   readonly property var peak: panel.peak
+  // Beside the button whenever it can be pressed: what a press costs, the
+  // agent's own sentence, or the caps every agent this plugin reads keeps
+  // to while that has not been read. Never replaced by the last result,
+  // which has a line of its own below.
+  readonly property bool peakPressable: tab.panel.peakOn && !Agent.meteredCare(tab.panel.live)
   readonly property string peakLine: {
     if (!tab.panel.peakOn) {
       if (tab.peakModule && tab.peakModule.state === "unavailable")
@@ -406,17 +411,23 @@ Column {
     }
     if (Agent.meteredCare(tab.panel.live))
       return "No peak test on a phone's hotspot: it would spend its mobile data."
-    // The panel's own copy, not this tab's: bindings settle in their own
-    // order, and this one can run before `tab.peak` has caught up.
-    var p = tab.panel.peak
+    var cost = tab.peakModule && tab.peakModule.cost ? String(tab.peakModule.cost)
+      : "Up to 400 MB down and 200 MB up a press."
+    return "About ten seconds each way, only when you ask. " + cost
+  }
+  // What the last press is doing, or became: the agent's sentence for a
+  // person ("Three peak tests an hour at most: the next can run at 14:05.").
+  // The panel's own copy, not this tab's: bindings settle in their own
+  // order, and this one can run before `tab.peak` has caught up.
+  readonly property string peakStatus: {
+    var p = tab.peakPressable ? tab.panel.peak : null
     if (!p) return ""
     if (p.running)
       return "Measuring the " + (p.phase === "upload" ? "upload" : "download") + "…"
     if (p.asked && p.waiting_for)
       return "Waiting for " + Agent.waitWords(p.waiting_for) + "."
     if (p.outcome && p.outcome.message) return String(p.outcome.message)
-    var cost = tab.peakModule && tab.peakModule.cost ? String(tab.peakModule.cost) + " " : ""
-    return "About ten seconds each way, only when you ask. " + cost
+    return ""
   }
 
   Item {
@@ -439,7 +450,7 @@ Column {
       id: runButton
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      visible: tab.panel.peakOn && !Agent.meteredCare(tab.panel.live)
+      visible: tab.peakPressable
       width: runText.implicitWidth + Style.space(24)
       height: Style.space(28)
       color: runHover.hovered
@@ -468,7 +479,23 @@ Column {
     }
   }
 
-  // When a press ends, read the checks again so its row appears.
+  Text {
+    width: parent.width
+    visible: text !== ""
+    textFormat: Text.PlainText
+    wrapMode: Text.WordWrap
+    text: tab.peakStatus
+    color: tab.panel.fg
+    font.family: tab.panel.fontFamily
+    font.pixelSize: Style.font.caption
+  }
+
+  // When a press ends, read the checks again so its row appears; and when a
+  // speed check has really finished (the agent's newest check moved),
+  // however it was asked for: a press's answer can come before its check
+  // ends, when it waited or ran past the 45 s the server waits.
   readonly property bool peakBusy: tab.panel.peakBusy
   onPeakBusyChanged: if (!peakBusy) tab.panel.requestTests()
+  readonly property var lastCheck: tab.panel.speed ? tab.panel.speed.last_ts : null
+  onLastCheckChanged: if (lastCheck !== null && lastCheck !== undefined) tab.panel.requestTests()
 }

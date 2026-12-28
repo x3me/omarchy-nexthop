@@ -113,7 +113,7 @@ Panel {
   onReadGenChanged: {
     root.writeQueue = []
     root.carrying = false
-    root.planCarried = false
+    root.planCarried = ""
     // A report asked under the source before is not copied, or said.
     root.reportState = ""
     root.reportGen = -1
@@ -125,12 +125,15 @@ Panel {
     root.weekIndex = null
     root.modulesData = null
     root.defaultsRanFor = ""
-    // A speed check asked under the source before: its client stopped, its
-    // answer never said (the agent runs the check it took either way).
+    // A speed check asked under the source before: its process stopped and
+    // its answer never said (the agent runs a check it took either way), but
+    // its slot kept until it has exited; nothing armed survives.
+    Agent.speedReset(root.speedGate)
     if (speedAsk.running) speedAsk.running = false
-    root.speedAsking = false
-    root.speedArmed = false
+    if (speedVerify.running) speedVerify.running = false
+    root.meteredWanted = ""
     root.speedSaid = ""
+    root.speedSync()
   }
 
   // ---- the agent's reading, through the bar entry ------------------------------
@@ -371,6 +374,9 @@ Panel {
     root.agentWrite(args, function () { root.requestModules() })
   }
   function setAgentSetting(key, value) {
+    // A change of metered checks is costed from the moment it is queued
+    // until the reading says it (speedFree).
+    if (key === "metered_checks") { root.meteredWanted = String(value); root.settleMetered() }
     root.agentWrite(["settings", "set", key, String(value)])
   }
 
@@ -477,9 +483,11 @@ Panel {
   // changes, never a binding, which read the entry while the shell was
   // handing it over and looped at every shell start.
   property bool carrying: false
-  // This session's carry wrote the plan's speeds, and every write of it
-  // succeeded: only then does the switch-over note say the plan came along.
-  property bool planCarried: false
+  // What of the plan this session's carry wrote, once every write of it
+  // succeeded (agent.js planCarriedWords: "plan carried over", "upload plan
+  // carried over"), else "": the switch-over note claims only that. A half
+  // the engine already had is kept and not claimed.
+  property string planCarried: ""
   readonly property bool liveHasSettings: !!(live && live.settings)
   function maybeCarry() {
     if (Agent.carryDue(root.agentReady, root.source, root.live ? root.live.settings : null,
@@ -503,7 +511,7 @@ Panel {
     root.carrying = true
     var left = writes.length
     var failed = false
-    var plan = writes.some(function (w) { return w[0] === "plan_down_mbps" || w[0] === "plan_up_mbps" })
+    var planWords = Agent.planCarriedWords(writes)
     for (var i = 0; i < writes.length; i++) {
       root.agentWrite(["settings", "set", writes[i][0], String(writes[i][1])], function (code) {
         if (code !== 0) failed = true
@@ -512,7 +520,7 @@ Panel {
         root.carrying = false
         if (failed) return
         root.writeSetting("settingsCarried", true)
-        if (plan) root.planCarried = true
+        root.planCarried = planWords
       })
     }
   }
@@ -558,74 +566,161 @@ Panel {
   // command (agent.js speedAskLines: its MCP server's run_speed_check) by a
   // client started on a press and ended by the answer. Not the write queue,
   // which the answer would hold for up to 45 s. One at a time, never beside a
-  // peak test; a press that may spend billed data (a phone's hotspot, or
-  // checks allowed on metered links) asks first; the answer is believed only
-  // under the source it was asked of; a check still waiting or running when
-  // the answer comes is shown from live.speed, never asked for again.
+  // peak test; the answer is believed only under the source it was asked of;
+  // a check still waiting or running when the answer comes is shown from
+  // live.speed, never asked for again.
+  //
+  // Whether a press runs at once or asks first is agent.js's gate
+  // (speedPress, speedVerified, speedWrite, speedEnded): only a fresh
+  // reading with metered checks off, off a hotspot, with no change of that
+  // setting on its way from this panel, and the saved choice asked of the
+  // agent and found off, runs on one press; the rest asks first. It is
+  // asked again as the call is written. Each process holds its slot until
+  // it has really exited, so a press under a new source waits for the old
+  // one's end instead of taking its answer.
   readonly property var speed: agentReady && live.speed ? live.speed : null
   readonly property bool speedBusy: speedAsking
     || (!!speed && (speed.running === true || !!speed.asked))
-  property bool speedAsking: false
-  property int speedGen: -1
-  property bool speedArmed: false
+  property var speedGate: Agent.speedState()
+  property bool speedAsking: false     // a process of the gate's holds the slot
+  property bool speedArmed: false      // the next press on the panel runs it
   property string speedSaid: ""
-  Timer { id: speedDisarm; interval: 8000; onTriggered: root.speedArmed = false }
+  // A `settings set metered_checks` this panel queued, until the reading
+  // says the same (never on the command's exit): "on" | "off" | "".
+  property string meteredWanted: ""
+  readonly property var liveMetered: live && live.settings ? live.settings.metered_checks : undefined
+  onLiveMeteredChanged: root.settleMetered()
+  function settleMetered() {
+    if (root.meteredWanted !== "" && root.liveMetered === (root.meteredWanted === "on")) root.meteredWanted = ""
+  }
+  readonly property bool speedFree: Agent.speedFree(live, stale, meteredWanted !== "")
+  // An armed press belongs to the cost it was armed under.
+  onSpeedFreeChanged: { root.speedGate.armedAt = 0; root.speedSync() }
+  function speedSync() {
+    root.speedAsking = root.speedGate.phase !== ""
+    root.speedArmed = Agent.speedArmed(root.speedGate, Date.now())
+    if (root.speedArmed) speedDisarm.restart()
+    else speedDisarm.stop()
+  }
+  Timer { id: speedDisarm; interval: Agent.SPEED_ARM_MS; onTriggered: { root.speedGate.armedAt = 0; root.speedSync() } }
   Timer { id: speedSaidReset; interval: 60000; onTriggered: root.speedSaid = "" }
   // The server answers within 45 s of the call; past a minute it is not
-  // believed and its client is stopped.
-  Timer { id: speedAskCap; interval: 60000; onTriggered: if (speedAsk.running) speedAsk.running = false }
+  // believed and its client is stopped (its slot freed by its exit).
+  Timer {
+    id: speedAskCap
+    interval: 60000
+    onTriggered: if (speedAsk.running) { root.speedGate.abandoned = true; speedAsk.running = false }
+  }
 
   // A press of Speed check, or (`fromBar`) the bar's middle click or the
-  // IPC's speedTest. From the bar, a check that cannot run here (no agent
-  // reading, a hotspot with checks off) or that may spend billed data opens
-  // the panel's Overview, where the reason or the cost is said; the bar only
-  // ever arms a costed check, and the second press is the person's, there.
+  // IPC's speedTest. From the bar, a check that cannot run here, or one that
+  // must be asked for first, opens the panel's Overview, where the reason or
+  // the cost is said; the bar only ever arms, and the second press is the
+  // person's, there.
   function speedCheck(fromBar) {
-    var costs = Agent.speedCosts(root.live)
-    if (!root.agentReady || Agent.meteredCare(root.live)) { if (fromBar) root.showTab("Overview"); return }
-    if (root.speedBusy || root.peakBusy || root.peakPressed) return
-    if (costs && (fromBar || !root.speedArmed)) {
-      root.speedArmed = true
-      speedDisarm.restart()
-      if (fromBar) root.showTab("Overview")
-      return
+    var act = Agent.speedPress(root.speedGate, {
+      fromBar: fromBar, now: Date.now(), ready: root.agentReady, care: Agent.meteredCare(root.live),
+      busy: (!!root.speed && (root.speed.running === true || !!root.speed.asked)) || root.peakBusy || root.peakPressed,
+      free: root.speedFree, gen: root.readGen
+    })
+    root.speedAct(act)
+  }
+  function speedAct(act) {
+    if (act === "show" || act === "arm-show") root.showTab("Overview")
+    if (act === "verify") {
+      speedVerify.out = ""
+      speedVerify.gen = root.readGen
+      speedVerify.exitedSeen = false
+      speedVerify.command = root.agentCommand(["settings", "get", "metered_checks"])
+      speedVerify.running = true
+    } else if (act === "ask") {
+      root.speedSaid = ""
+      speedSaidReset.stop()
+      speedAsk.out = ""
+      speedAsk.gen = root.readGen
+      speedAsk.exitedSeen = false
+      speedAsk.command = root.agentCommand(["mcp"])
+      speedAsk.stdinEnabled = true
+      speedAsk.running = true
+      speedAskCap.restart()
     }
-    root.speedArmed = false
-    speedDisarm.stop()
-    root.speedSaid = ""
-    speedSaidReset.stop()
-    root.speedGen = root.readGen
-    root.speedAsking = true
-    speedAsk.out = ""
-    speedAsk.command = root.agentCommand(["mcp"])
-    speedAsk.stdinEnabled = true
-    speedAsk.running = true
-    speedAskCap.restart()
+    root.speedSync()
   }
   function middleClick() { root.speedCheck(true) }
+
+  // The saved choice, from the source itself: `metered_checks off` or not.
+  Process {
+    id: speedVerify
+    property string out: ""
+    property int gen: -1
+    property bool exitedSeen: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: speedVerify.out = text
+    }
+    onExited: function (code, status) {
+      speedVerify.exitedSeen = true
+      root.speedVerifyEnded(code)
+    }
+    // A process that never started has no exit (Quickshell): it is an
+    // answer of nothing, and the press asks first.
+    onRunningChanged: if (!running && !speedVerify.exitedSeen) root.speedVerifyEnded(-1)
+  }
+  function speedVerifyEnded(code) {
+    var act = Agent.speedVerified(root.speedGate, {
+      code: code, text: speedVerify.out, gen: speedVerify.gen, nowGen: root.readGen,
+      free: root.speedFree, now: Date.now()
+    })
+    speedVerify.out = ""
+    root.speedAct(act)
+  }
+
   Process {
     id: speedAsk
     property string out: ""
+    property int gen: -1
+    property bool exitedSeen: false
     stdinEnabled: true
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: speedAsk.out = text
     }
     onRunningChanged: {
-      if (!running) return
+      if (!running) {
+        // Never started: no exit will come, so the slot is freed here.
+        if (!speedAsk.exitedSeen) root.speedAskEnded(true)
+        return
+      }
+      // Asked again as the call is written: the source the press was made
+      // under, and, for a one-click press, that it still costs nothing.
+      var act = Agent.speedWrite(root.speedGate, { nowGen: root.readGen, free: root.speedFree, now: Date.now() })
+      if (act !== "write") {
+        speedAsk.stdinEnabled = false
+        speedAsk.running = false
+        if (act === "stop-arm") root.showTab("Overview")
+        root.speedSync()
+        return
+      }
       speedAsk.write(Agent.speedAskLines(Agent.UI_RELEASE))
       // The end of its input is what ends the server, once it has answered.
       speedAsk.stdinEnabled = false
     }
     onExited: function (code, status) {
-      speedAskCap.stop()
-      if (root.speedGen !== root.readGen) return
-      root.speedAsking = false
-      root.speedSaid = Agent.speedWords(Agent.speedAnswer(speedAsk.out))
-      speedAsk.out = ""
+      speedAsk.exitedSeen = true
+      root.speedAskEnded(false)
+    }
+  }
+  function speedAskEnded(failedToStart) {
+    speedAskCap.stop()
+    var said = Agent.speedEnded(root.speedGate, speedAsk.gen)
+    var out = speedAsk.out
+    speedAsk.out = ""
+    if (said) {
+      root.speedSaid = Agent.speedWords(failedToStart ? null : Agent.speedAnswer(out))
       if (root.speedSaid !== "") speedSaidReset.restart()
       root.requestTests()
     }
+    root.speedSync()
   }
 
   // A plain-text summary of the last 24 hours on the clipboard, for an ISP

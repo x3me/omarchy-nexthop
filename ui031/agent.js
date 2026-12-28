@@ -518,7 +518,8 @@ function speedAnswer(text) {
         if (!o || typeof o !== "object") return { result: "error", said: "" };
         var r = SPEED_RESULTS.indexOf(o.result) >= 0 ? o.result : "error";
         var said = typeof o.said === "string" ? o.said : "";
-        return { result: r, said: said.length > 400 ? "" : said };
+        var ok = o.check && typeof o.check === "object" && typeof o.check.ok === "boolean" ? o.check.ok : null;
+        return { result: r, said: said.length > 400 ? "" : said, checkOk: ok };
     }
     return null;
 }
@@ -532,8 +533,14 @@ function speedWords(a) {
     if (!a) return "The speed check could not be asked for.";
     var own = a.said && a.said.indexOf("`") < 0 ? a.said : "";
     switch (a.result) {
-    case "measured":
-    case "recent": return own || "Checked.";
+    case "measured": return own || "Checked.";
+    // A check from the last two minutes, given instead of a new one: from
+    // any network this computer was on, so never its figures under this
+    // connection's name, and a failure stays one.
+    case "recent":
+        return a.checkOk === false || (a.checkOk !== true && /fail/i.test(a.said || ""))
+            ? "No new check: a recent check on this computer was reused, and it failed. It may be from another connection."
+            : "No new check: a recent check on this computer was reused; it may be from another connection.";
     case "failed": return own || "The speed check failed.";
     case "not-run": return own || "The speed check did not run.";
     case "running":
@@ -562,11 +569,130 @@ function speedCost(live) {
     return "up to " + Math.max(1, Math.round(n / 1e6)) + " MB";
 }
 
-/** A press that may spend billed data: on a phone's hotspot, or wherever
- *  the person allowed checks on metered links (which a reader cannot tell
- *  apart from the line it is on). Such a press asks first. */
-function speedCosts(live) {
-    return tethered(live) || !!(live && live.settings && live.settings.metered_checks);
+// ---- when a press may run at once ------------------------------------------------
+//
+// A press runs a check at once only when nothing about it is uncertain:
+// the reading is fresh, its settings say checks on metered links are off,
+// it is not a hotspot, no change of that setting is on its way from this
+// panel (a `settings set metered_checks` is queued or written but not yet
+// in the reading: the agent takes a press, then reloads its settings, then
+// checks, so a press in that gap would spend metered data on one click),
+// and the saved choice itself, asked of the agent (`settings get
+// metered_checks`), says off: another bar's panel, HopSense's own window or
+// a terminal may have changed it. Anything else asks first: the first press
+// arms (SPEED_ARM_MS), the second, on the panel, runs it. Whether the press
+// may run at once is asked again just before the call is written.
+//
+// One panel's state, `s`: { phase: "" | "verifying" | "asking", gen (the
+// source's reset number the press was made under), confirmed (the press
+// was the second, armed one), armedAt (ms, 0 when not armed), fromBar,
+// abandoned (the source changed, or the call was stopped: its process still
+// holds the slot until it has exited, and nothing it answers is said) }.
+var SPEED_ARM_MS = 8000;
+
+function speedState() {
+    return { phase: "", gen: -1, confirmed: false, armedAt: 0, fromBar: false, abandoned: false };
+}
+
+/** Nothing extra to pay, by this panel's own reading: fresh, off a hotspot,
+ *  metered checks off and no change of them on the way. Absent or unknown
+ *  is not off. */
+function speedFree(live, stale, pending) {
+    if (stale === true || pending === true) return false;
+    if (!live || !live.settings || typeof live.settings.metered_checks !== "boolean") return false;
+    return !tethered(live) && live.settings.metered_checks === false;
+}
+
+function speedArmed(s, now) {
+    return !!s && s.armedAt > 0 && now - s.armedAt < SPEED_ARM_MS;
+}
+
+/** A press: "none", "show" (open the Overview, where the reason is said),
+ *  "arm" or "arm-show" (ask first), "verify" (ask the agent for the saved
+ *  choice) or "ask" (start the call). `p`: { fromBar, now, ready, care
+ *  (a hotspot with checks off: no check at all), busy (a check or a peak
+ *  test the agent is running or holding), free, gen }. */
+function speedPress(s, p) {
+    if (!p.ready || p.care) return p.fromBar ? "show" : "none";
+    if (p.busy || s.phase !== "") return "none";
+    // The second press, on the panel, of an armed check: the person's.
+    if (!p.fromBar && speedArmed(s, p.now)) {
+        s.armedAt = 0;
+        s.phase = "asking"; s.gen = p.gen; s.confirmed = true; s.abandoned = false; s.fromBar = false;
+        return "ask";
+    }
+    if (!p.free) {
+        s.armedAt = p.now;
+        return p.fromBar ? "arm-show" : "arm";
+    }
+    s.armedAt = 0;
+    s.phase = "verifying"; s.gen = p.gen; s.confirmed = false; s.abandoned = false; s.fromBar = !!p.fromBar;
+    return "verify";
+}
+
+/** The saved choice came back (`settings get metered_checks`). `q`: { code,
+ *  text, gen (the process's own), nowGen, free, now }. "ask" only on a
+ *  plain "metered_checks off" from this source while the reading is still
+ *  free; "none" for an answer nobody waits for; else the press asks first. */
+function speedVerified(s, q) {
+    if (s.phase !== "verifying" || q.gen !== s.gen) return "none";
+    s.phase = "";
+    if (s.abandoned || q.nowGen !== s.gen) { s.abandoned = false; return "none"; }
+    var off = q.code === 0 && /^metered_checks off\n?$/.test(String(q.text || ""));
+    if (off && q.free) {
+        s.phase = "asking"; s.confirmed = false;
+        return "ask";
+    }
+    s.armedAt = q.now;
+    return s.fromBar ? "arm-show" : "arm";
+}
+
+/** The client has started, and the call is about to be written. `w`: {
+ *  nowGen, free, now }. "write"; "stop" (another source by now); or
+ *  "stop-arm" (a one-click press that is no longer free: stopped before a
+ *  byte of the call, and asked first instead). */
+function speedWrite(s, w) {
+    if (s.phase !== "asking" || s.abandoned || w.nowGen !== s.gen) { s.abandoned = true; return "stop"; }
+    if (!s.confirmed && !w.free) {
+        s.abandoned = true;
+        s.armedAt = w.now;
+        return "stop-arm";
+    }
+    return "write";
+}
+
+/** The client has ended: exited, or never started. Frees the slot; true
+ *  when its answer is this press's to say. */
+function speedEnded(s, gen) {
+    if (s.phase !== "asking" || gen !== s.gen) return false;
+    var said = !s.abandoned;
+    s.phase = ""; s.abandoned = false;
+    return said;
+}
+
+/** Another source: nothing armed or asked survives it. A process still
+ *  running keeps the slot until it has exited. */
+function speedReset(s) {
+    s.armedAt = 0;
+    if (s.phase !== "") s.abandoned = true;
+}
+
+/** What the switch-over note says came along, from the carry's writes
+ *  once all of them succeeded: the halves of the plan actually written
+ *  ("plan carried over", "upload plan carried over"), "" when none was. A
+ *  half the engine already had, whatever its value, was kept and is not
+ *  claimed. */
+function planCarriedWords(writes) {
+    var w = isList(writes) ? writes : [];
+    var down = false, up = false;
+    for (var i = 0; i < w.length; i++) {
+        if (w[i] && w[i][0] === "plan_down_mbps") down = true;
+        if (w[i] && w[i][0] === "plan_up_mbps") up = true;
+    }
+    if (down && up) return "plan carried over";
+    if (up) return "upload plan carried over";
+    if (down) return "download plan carried over";
+    return "";
 }
 
 /** The modules this plugin turned on in its name, said once: "4 extra

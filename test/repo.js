@@ -140,6 +140,19 @@ for (const f of fs.readdirSync(path.join(REPO, "bin"))) {
     if (!seen.has(UI.REL + "/" + f)) problems.push(`ui: ${UI.REL}/${f} is not among the files published and scanned`);
 }
 
+// And fresh against the published tree (test/ui.js freshness): a UI file
+// changed under the folder users already have would load as the old code.
+let freshNote = "";
+{
+  const UI = require("./ui");
+  const pub = UI.publishedTree(REPO);
+  if (!pub) freshNote = "; UI freshness not compared (no origin/main here)";
+  else {
+    for (const p of UI.freshness({ rel: UI.REL, names: UI.files, text: UI.read }, pub)) problems.push(p);
+    freshNote = `; UI ${UI.REL}/ fresh against origin/main (${pub.rel === "." ? "the root" : pub.rel + "/"})`;
+  }
+}
+
 if (scanned < 20) {
   console.error(`only ${scanned} files scanned; the walk is broken`);
   process.exit(1);
@@ -148,4 +161,4 @@ if (problems.length) {
   for (const p of problems) console.error(p);
   process.exit(1);
 }
-console.log(`repository ok — manifest consistent, ${scanned} files clear of the security baseline's patterns`);
+console.log(`repository ok — manifest consistent, ${scanned} files clear of the security baseline's patterns${freshNote}`);

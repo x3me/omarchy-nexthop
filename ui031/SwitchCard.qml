@@ -97,8 +97,8 @@ Column {
     font.pixelSize: Style.font.bodySmall
   }
 
-  // The note in one line, the rest behind its (i): the history, and the
-  // plan only when this session's carry wrote it and every write succeeded
+  // The note in one line, the rest behind its (i): the history, and what of
+  // the plan this session's carry wrote, when every write succeeded
   // (Panel's planCarried).
   readonly property string switchTip: "Lighter on this computer: 0.60 % of a core where nexthopd "
     + "took 4.36 %, measured side by side on one laptop.\n\n"
@@ -114,7 +114,7 @@ Column {
       id: switchText
       width: parent.width - switchInfo.implicitWidth - Style.space(12)
       text: (card.panel.source === "hopsense" ? "HopSense keeps its own history" : "History starts fresh")
-        + (card.panel.planCarried ? " · plan carried over" : "")
+        + (card.panel.planCarried !== "" ? " · " + card.panel.planCarried : "")
     }
     Text {
       id: switchInfo

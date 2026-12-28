@@ -11,7 +11,8 @@ const UI = require("./ui");
 
 const src = UI.read("agent.js");
 const A = new Function(src + "\nreturn { speedAskLines, speedAnswer, speedWords, speedProgress, speedCost,"
-  + " speedCosts, meteredCare, tethered, waitWords, UI_RELEASE, SPEED_ASK_ID, MAX_SPEED_ANSWER };")();
+  + " speedFree, speedState, speedPress, speedVerified, speedWrite, speedEnded, speedReset, speedArmed, SPEED_ARM_MS,"
+  + " planCarriedWords, meteredCare, tethered, waitWords, UI_RELEASE, SPEED_ASK_ID, MAX_SPEED_ANSWER };")();
 
 let checks = 0;
 const problems = [];
@@ -73,8 +74,15 @@ const run = (result, said, extra) => init + "\n" + call(Object.assign({ asked_at
   check(w("measured", "Measured: 312 Mbps down and 48 up.") === "Measured: 312 Mbps down and 48 up.", "measured: the agent's sentence");
   check(w("measured", "The check ran; its figures will be in `speed_checks` in a moment.") === "Checked.",
     "a sentence pointing an assistant at another tool is not shown to a person");
-  check(w("recent", "A check finished 1 min ago, so it is given instead of another this soon. Measured: 300 Mbps down.")
-    .startsWith("A check finished 1 min ago"), "recent: said as a check that had just run, not a new one");
+  const reused = A.speedWords({ result: "recent", said: "A check finished 1 min ago, so it is given instead of another this soon. Measured: 300 Mbps down.", checkOk: true });
+  check(/^No new check: a recent check on this computer was reused; it may be from another connection\.$/.test(reused) && !/300/.test(reused),
+    "recent: said as reused, maybe from another connection, and never its figures under this connection", reused);
+  const reusedFail = A.speedWords({ result: "recent", said: "A check finished 1 min ago, so it is given instead of another this soon. It failed: the speed service refused it.", checkOk: false });
+  check(/reused, and it failed/.test(reusedFail), "a reused failure stays a failure", reusedFail);
+  check(/reused, and it failed/.test(A.speedWords({ result: "recent", said: "… It failed: x.", checkOk: null })),
+    "a reused check of unknown outcome that says it failed is a failure");
+  const rec = A.speedAnswer(run("recent", "x", { check: { at: "t", ok: false } }));
+  check(rec && rec.checkOk === false, "the reused check's own ok is read", rec);
   check(w("failed", "The check failed: the speed service refused it.") === "The check failed: the speed service refused it.", "failed: why");
   check(w("not-run", "Not run: measuring is paused.") === "Not run: measuring is paused.", "not run: why");
   check(w("running", "The check is still running (download) after 45 s. Its result will be in `status`.") === ""
@@ -102,8 +110,181 @@ const run = (result, said, extra) => init + "\n" + call(Object.assign({ asked_at
   const tetherOff = { route: { network_kind: "tether" }, settings: { metered_checks: false } };
   const meteredOn = { route: { network_kind: "wifi" }, settings: { metered_checks: true } };
   const plain = { route: { network_kind: "wifi" }, settings: { metered_checks: false } };
-  check(A.speedCosts(tether) && A.speedCosts(meteredOn) && !A.speedCosts(plain), "a hotspot, or checks allowed on metered links, may cost");
+  check(!A.speedFree(tether, false, false) && !A.speedFree(meteredOn, false, false) && A.speedFree(plain, false, false),
+    "a hotspot, or checks allowed on metered links, may cost; a fresh private reading with them off does not");
+  check(!A.speedFree(plain, true, false), "a stale reading is never free");
+  check(!A.speedFree(plain, false, true), "a change of metered checks on its way is never free");
+  check(!A.speedFree({ route: { network_kind: "wifi" }, settings: { metered_checks: null } }, false, false)
+    && !A.speedFree({ route: { network_kind: "wifi" } }, false, false) && !A.speedFree(null, false, false),
+    "an absent or unknown choice is not off");
   check(A.meteredCare(tetherOff) && !A.meteredCare(tether) && !A.meteredCare(plain), "a hotspot with checks off runs none");
+}
+
+// ---- what the switch-over note claims of the plan ------------------------------------------------
+check(A.planCarriedWords([["plan_down_mbps", 300], ["plan_up_mbps", 50]]) === "plan carried over", "both halves written: the plan");
+check(A.planCarriedWords([["plan_up_mbps", 50]]) === "upload plan carried over",
+  "the engine had its own download figure (kept): only the upload is claimed");
+check(A.planCarriedWords([["plan_down_mbps", 300], ["check_interval_min", 120]]) === "download plan carried over", "only the download");
+check(A.planCarriedWords([["check_interval_min", 120]]) === "" && A.planCarriedWords([]) === "" && A.planCarriedWords(null) === "",
+  "no plan written: no claim");
+
+// ---- the metered handoff, with a recording fake ------------------------------------------------
+//
+// One fake agent (its saved choice, the reading it publishes, which lags
+// the saved choice by up to a refresh) and panels that drive agent.js's
+// gate exactly as Panel.qml does: a press, the saved choice asked
+// (`settings get metered_checks`), the client started later, the call
+// written only on speedWrite's "write". The fake client records every line
+// written to the agent's mcp; the invariant is zero `tools/call` before a
+// confirmation wherever a press may spend metered data.
+function agentFake(saved) {
+  return { saved, calls: [] };
+}
+function panelSim(agent, live) {
+  const p = { s: A.speedState(), live, stale: false, wanted: "", gen: 1, now: 1000,
+              verify: null, client: null, said: null, shown: 0 };
+  p.free = () => A.speedFree(p.live, p.stale, p.wanted !== "");
+  p.settle = () => { if (p.wanted !== "" && p.live && p.live.settings && p.live.settings.metered_checks === (p.wanted === "on")) p.wanted = ""; };
+  p.act = (a) => {
+    if (a === "show" || a === "arm-show") p.shown++;
+    if (a === "verify") p.verify = { gen: p.gen };
+    if (a === "ask") p.client = { gen: p.gen, started: false, exited: false };
+    return a;
+  };
+  p.press = (fromBar) => p.act(A.speedPress(p.s, { fromBar, now: p.now, ready: true, care: A.meteredCare(p.live),
+                                                    busy: false, free: p.free(), gen: p.gen }));
+  // The saved choice comes back: what the agent has saved by now.
+  p.answerVerify = (code) => {
+    const v = p.verify; p.verify = null;
+    const text = code === 0 ? `metered_checks ${agent.saved}\n` : "";
+    return p.act(A.speedVerified(p.s, { code, text, gen: v.gen, nowGen: p.gen, free: p.free(), now: p.now }));
+  };
+  // The client is up: the call is written, or not.
+  p.startClient = () => {
+    const c = p.client; c.started = true;
+    const a = A.speedWrite(p.s, { nowGen: p.gen, free: p.free(), now: p.now });
+    if (a === "write") for (const l of A.speedAskLines("0.3.1").split("\n").filter(Boolean)) agent.calls.push(l);
+    if (a === "stop-arm") p.shown++;
+    return a;
+  };
+  p.exitClient = (failedToStart) => {
+    const c = p.client; p.client = null;
+    const said = A.speedEnded(p.s, c.gen);
+    if (said) p.said = A.speedWords(failedToStart ? null : { result: "measured", said: "Measured: 1 Mbps down." });
+    return said;
+  };
+  // This panel's Settings switch: queued and written at once (the CLI exits).
+  p.setMetered = (v) => { p.wanted = v; p.settle(); agent.saved = v; };
+  p.reading = (live) => { p.live = live; p.settle(); };
+  p.reset = () => { A.speedReset(p.s); p.wanted = ""; p.gen += 1; };
+  return p;
+}
+const calls = (agent) => agent.calls.filter((l) => /"method":"tools\/call"/.test(l)).length;
+const privOff = { route: { network_kind: "wifi" }, settings: { metered_checks: false } };
+const privOn = { route: { network_kind: "wifi" }, settings: { metered_checks: true } };
+{
+  // The clean control: private, off in the reading and saved, one press.
+  const ag = agentFake("off"), p = panelSim(ag, privOff);
+  check(p.press(true) === "verify" && p.answerVerify(0) === "ask" && p.startClient() === "write" && calls(ag) === 1,
+    "private, metered checks off and saved off: one press from the bar runs it", ag.calls.length);
+  check(p.shown === 0 && p.exitClient(false) === true && p.s.phase === "", "without opening the panel, and the slot is freed by the exit");
+}
+{
+  // Astra's sequence: Settings turns metered checks on; the reading still
+  // says off; middle click and IPC before the next reading.
+  const ag = agentFake("off"), p = panelSim(ag, privOff);
+  p.setMetered("on");
+  check(p.press(true) === "arm-show" && p.press(true) === "arm-show" && calls(ag) === 0,
+    "an enable on its way: the middle click and speedTest only arm and open the Overview");
+  check(p.verify === null && p.client === null, "and nothing is asked of the agent");
+  p.reading(privOn);
+  check(!p.free() && p.press(true) === "arm-show" && calls(ag) === 0, "the next reading says on: still only armed from the bar");
+  check(p.press(false) === "ask" && p.startClient() === "write" && calls(ag) === 1,
+    "the person's press on the panel, armed: the call, the first one");
+}
+{
+  // A second panel (another monitor's bar): its reading is the old one,
+  // the change was made on the first panel and saved.
+  const ag = agentFake("off"), a = panelSim(ag, privOff), b = panelSim(ag, privOff);
+  a.setMetered("on");
+  check(b.free() && b.press(true) === "verify" && b.answerVerify(0) === "arm-show" && calls(ag) === 0,
+    "the second panel, free by its old reading, asks the saved choice, finds on, and arms");
+  check(b.press(false) === "ask" && b.startClient() === "write" && calls(ag) === 1, "its confirmation runs it");
+  const c = panelSim(agentFake("off"), privOff);
+  check(c.press(true) === "verify" && c.answerVerify(1) === "arm-show" && c.client === null,
+    "a saved choice that cannot be read is not off: asked first");
+  const d = panelSim(agentFake("off"), privOff);
+  check(d.press(true) === "verify" && (d.verify = { gen: d.gen }, A.speedVerified(d.s, { code: 0, text: "metered_checks on\nmetered_checks off\n", gen: d.gen, nowGen: d.gen, free: true, now: 1 })) === "arm-show",
+    "an answer that is not exactly one 'metered_checks off' is not off");
+}
+{
+  // A delayed client start across the transition: asked while free, the
+  // enable queued before the client is up.
+  const ag = agentFake("off"), p = panelSim(ag, privOff);
+  check(p.press(true) === "verify" && p.answerVerify(0) === "ask", "asked while everything said off");
+  p.setMetered("on");
+  check(p.startClient() === "stop-arm" && calls(ag) === 0 && p.shown === 1,
+    "the client comes up after the enable: stopped before the call, armed, the Overview opened");
+  check(p.press(false) === "none" && p.s.phase === "asking", "its slot is held until it has exited");
+  check(p.exitClient(false) === false && p.s.phase === "" && p.said === null, "its exit frees it and says nothing");
+  check(p.press(false) === "ask" && p.startClient() === "write" && calls(ag) === 1, "then the armed press on the panel runs it");
+  // The reading turns while the saved choice is being asked: off from the
+  // agent is not enough once the reading itself says it may cost.
+  const ag3 = agentFake("off"), v = panelSim(ag3, privOff);
+  check(v.press(true) === "verify", "asked the saved choice");
+  v.reading(privOn);
+  check(v.answerVerify(0) === "arm-show" && v.client === null && calls(ag3) === 0,
+    "the reading says on by the time the saved choice says off: asked first");
+  // And a reading turning to a hotspot under a started client.
+  const ag2 = agentFake("off"), q = panelSim(ag2, privOff);
+  q.press(true); q.answerVerify(0);
+  q.reading({ route: { network_kind: "tether" }, settings: { metered_checks: true } });
+  check(q.startClient() === "stop-arm" && calls(ag2) === 0, "a hotspot by the time the client is up: stopped, armed");
+}
+{
+  // Repeated bar presses, and expiry.
+  const ag = agentFake("on"), p = panelSim(ag, privOn);
+  for (let i = 0; i < 6; i++) { p.now += 500; p.press(true); }
+  check(calls(ag) === 0 && p.client === null && p.verify === null, "six middle clicks with metered checks on: nothing asked");
+  p.now += A.SPEED_ARM_MS + 1;
+  check(p.press(false) === "arm" && calls(ag) === 0, "armed too long ago: the press on the panel arms again");
+  p.now += 1000;
+  check(p.press(false) === "ask" && p.startClient() === "write" && calls(ag) === 1, "within the window: it runs");
+}
+{
+  // A stale or absent reading never runs on one press.
+  const ag = agentFake("off"), p = panelSim(ag, privOff);
+  p.stale = true;
+  check(p.press(true) === "arm-show" && calls(ag) === 0, "a stale reading: armed");
+  const q = panelSim(agentFake("off"), { route: { network_kind: "wifi" }, settings: {} });
+  check(q.press(true) === "arm-show", "a reading without the choice: armed");
+}
+{
+  // The MCP lifetime: a source change while a call is under way; the old
+  // process exits late, after a press under the new source.
+  const ag = agentFake("off"), p = panelSim(ag, privOff);
+  p.press(false); p.answerVerify(0); p.startClient();
+  const old = p.client;
+  p.reset();
+  check(p.press(false) === "none" && p.client === old, "a press under the new source waits for the old process's exit");
+  check(p.exitClient(false) === false && p.said === null, "the old process's answer is not said under the new source");
+  check(p.press(false) === "verify" && p.answerVerify(0) === "ask" && p.client.gen === p.gen,
+    "then the new press asks under its own source");
+  // A verify under way when the source changes: its answer is nobody's.
+  const q = panelSim(agentFake("off"), privOff);
+  q.press(true);
+  q.reset();
+  check(q.answerVerify(0) === "none" && q.client === null && q.s.phase === "", "a saved choice asked under the old source: dropped, slot freed");
+  // A client that never starts: no exit comes; the slot is freed and the
+  // press said as not asked.
+  const r = panelSim(agentFake("off"), privOff);
+  r.press(false); r.answerVerify(0);
+  check(r.exitClient(true) === true && r.s.phase === "" && r.said === "The speed check could not be asked for.",
+    "sh that never started: the slot freed, the press said as not asked");
+  // A call stopped at write time because the source changed.
+  const t = panelSim(agentFake("off"), privOff);
+  t.press(false); t.answerVerify(0); t.gen += 1;
+  check(A.speedWrite(t.s, { nowGen: t.gen, free: true, now: 1 }) === "stop", "the source changed before the write: stopped");
 }
 
 // ---- the wiring --------------------------------------------------------------------------------
@@ -115,22 +296,37 @@ const bar = code("BarWidget.qml");
 {
   check((panel.match(/\["mcp"\]/g) || []).length === 1
     && /speedAsk\.command = root\.agentCommand\(\["mcp"\]\)/.test(panel), "one client, the agent's own mcp, through bin/agent");
+  check(/speedVerify\.command = root\.agentCommand\(\["settings", "get", "metered_checks"\]\)/.test(panel),
+    "the saved choice asked of the source itself");
   check(!/agentWrite\(\["mcp"/.test(panel), "never through the write queue");
-  check(/speedAsk\.write\(Agent\.speedAskLines\(Agent\.UI_RELEASE\)\)\s*\n\s*\/?\/?[^\n]*\n?\s*speedAsk\.stdinEnabled = false/.test(panel),
-    "its three lines written, then its input closed");
-  check(/onExited: function \(code, status\) \{\s*speedAskCap\.stop\(\)\s*if \(root\.speedGen !== root\.readGen\) return/.test(panel),
-    "an answer under another source is dropped");
-  check(/if \(speedAsk\.running\) speedAsk\.running = false\s*root\.speedAsking = false\s*root\.speedArmed = false\s*root\.speedSaid = ""/.test(panel),
-    "a new source stops a client under way and forgets the press");
-  check(/if \(root\.speedBusy \|\| root\.peakBusy \|\| root\.peakPressed\) return/.test(panel),
-    "no check asked while one is, or beside a peak test");
+  // The gate decides; the panel carries it out.
+  check(/var act = Agent\.speedPress\(root\.speedGate, \{[\s\S]{0,400}?free: root\.speedFree, gen: root\.readGen/.test(panel),
+    "a press goes through the gate with the panel's own free and source");
+  check(/readonly property bool speedFree: Agent\.speedFree\(live, stale, meteredWanted !== ""\)/.test(panel),
+    "free only by a fresh reading with no metered change on its way");
+  check(/if \(key === "metered_checks"\) \{ root\.meteredWanted = String\(value\); root\.settleMetered\(\) \}/.test(panel)
+    && /root\.liveMetered === \(root\.meteredWanted === "on"\)\) root\.meteredWanted = ""/.test(panel)
+    && (panel.match(/meteredWanted = ""/g) || []).length === 2,
+    "a metered change is costed from its queueing until the reading says it, or another source");
+  check(/var act = Agent\.speedWrite\(root\.speedGate, \{ nowGen: root\.readGen, free: root\.speedFree, now: Date\.now\(\) \}\)\s*if \(act !== "write"\) \{/.test(panel)
+    && /\}\s*speedAsk\.write\(Agent\.speedAskLines\(Agent\.UI_RELEASE\)\)/.test(panel)
+    && (panel.match(/speedAsk\.write\(/g) || []).length === 1,
+    "the call is written only on the gate's word at the moment of writing");
+  check(/onExited: function \(code, status\) \{\s*speedAsk\.exitedSeen = true\s*root\.speedAskEnded\(false\)/.test(panel)
+    && /if \(!running\) \{[\s\S]{0,120}?if \(!speedAsk\.exitedSeen\) root\.speedAskEnded\(true\)/.test(panel)
+    && /var said = Agent\.speedEnded\(root\.speedGate, speedAsk\.gen\)/.test(panel),
+    "the slot is freed by the process's exit, or by a start that never happened");
+  check(/onRunningChanged: if \(!running && !speedVerify\.exitedSeen\) root\.speedVerifyEnded\(-1\)/.test(panel)
+    && /gen: speedVerify\.gen, nowGen: root\.readGen/.test(panel), "the saved choice's answer: its own source, or none");
+  check(/Agent\.speedReset\(root\.speedGate\)\s*if \(speedAsk\.running\) speedAsk\.running = false\s*if \(speedVerify\.running\) speedVerify\.running = false/.test(panel)
+    && !/speedAsking = false/.test(panel),
+    "a new source stops what runs, keeps its slot until it exits, and forgets what was armed");
+  check(/onSpeedFreeChanged: \{ root\.speedGate\.armedAt = 0; root\.speedSync\(\) \}/.test(panel), "an armed press belongs to the cost it was armed under");
   check(/if \(root\.peakBusy \|\| root\.peakPressed \|\| root\.speedBusy\) return/.test(panel), "no peak test beside a check");
+  check(/busy: \(!!root\.speed && \(root\.speed\.running === true \|\| !!root\.speed\.asked\)\) \|\| root\.peakBusy \|\| root\.peakPressed,/.test(panel),
+    "no check asked beside one the agent holds, or a peak test");
   check(/readonly property bool speedBusy: speedAsking\s*\|\| \(!!speed && \(speed\.running === true \|\| !!speed\.asked\)\)/.test(panel),
     "busy while asking, asked or running, from the agent's own reading");
-  check(/if \(costs && \(fromBar \|\| !root\.speedArmed\)\) \{\s*root\.speedArmed = true/.test(panel),
-    "a costed press arms first, and the bar only ever arms");
-  check(/if \(!root\.agentReady \|\| Agent\.meteredCare\(root\.live\)\) \{ if \(fromBar\) root\.showTab\("Overview"\); return \}/.test(panel),
-    "no agent reading, or a hotspot with checks off: no check; from the bar the panel says why");
   check(/function middleClick\(\) \{ root\.speedCheck\(true\) \}/.test(panel)
     && /function speedTest\(\): void \{ root\.speedCheck\(true\) \}/.test(panel), "the middle click and speedTest ask for a speed check");
   check((panel.match(/root\.runPeakTest\(\)/g) || []).length === 0, "nothing in the panel itself starts the peak test");
@@ -141,6 +337,19 @@ const bar = code("BarWidget.qml");
     && /"󰓅 Peak test"/.test(UI.read("SpeedTab.qml")), "the peak test stays on the Speed tab, by name, never beside a check");
   for (const f of UI.files)
     check(!/panel-request|content-check/.test(UI.read(f)), `${f}: writes no request file of the agent's`);
+  // The peak test's cost always beside its button while it can be pressed,
+  // its last result on a line apart; the checks read again when a check has
+  // really finished, however it was asked for.
+  check(/readonly property bool peakPressable: tab\.panel\.peakOn && !Agent\.meteredCare\(tab\.panel\.live\)/.test(speedTab)
+    && /visible: tab\.peakPressable/.test(speedTab)
+    && /return "About ten seconds each way, only when you ask\. " \+ cost/.test(speedTab)
+    && /: "Up to 400 MB down and 200 MB up a press\."/.test(speedTab)
+    && !/outcome/.test(speedTab.slice(speedTab.indexOf("readonly property string peakLine"), speedTab.indexOf("readonly property string peakStatus"))),
+    "the peak test's cost is beside it whenever it can be pressed, never replaced by its last result");
+  check(/text: tab\.peakStatus/.test(speedTab) && /if \(p\.outcome && p\.outcome\.message\) return String\(p\.outcome\.message\)/.test(speedTab),
+    "its last result is said on a line of its own");
+  check(/readonly property var lastCheck: tab\.panel\.speed \? tab\.panel\.speed\.last_ts : null\s*onLastCheckChanged: if \(lastCheck !== null && lastCheck !== undefined\) tab\.panel\.requestTests\(\)/.test(speedTab),
+    "the Speed tab reads its checks again when a check has really finished");
 }
 
 if (problems.length) {

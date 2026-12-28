@@ -71,7 +71,7 @@
         "type": "boolean",
         "label": "Old settings carried over",
         "defaultValue": false,
-        "description": "The plugin's own memory: the plan speed, check interval and hotspot choice of Nexthop 0.2 were handed to HopSense's agent once, where it had none of its own. Written by the panel."
+        "description": "The plugin's own memory: the plan speeds and the speed check's interval of Nexthop 0.2 were handed to Nexthop's engine once, where it had none of its own (never the hotspot choice, and never into HopSense). Written by the panel."
       },
       {
         "key": "defaultsFor",
