@@ -41,14 +41,13 @@ set -u
 
 # ---- the release -------------------------------------------------------------
 # Bump the three together when a new engine matters to the plugin: the
-# version and each build's digest, as HopSense's release lists them.
-# PLACEHOLDER (2026-12-28): HopSense 0.1.98, which publishes the engine,
-# is not out yet. Until both digests below are real (64 hex digits), the
-# script downloads nothing and says `unpinned`, and test/install_engine.js
-# fails, so this cannot ship unpinned.
+# version and each build's digest, as HopSense's release lists them
+# (its SHA256SUMS, and publish-updates' last lines). A digest that is not
+# 64 hex digits downloads nothing and says `unpinned`, and
+# test/install_engine.js fails, so this cannot ship unpinned.
 readonly VERSION=0.1.98
-readonly SHA256_X86_64=UNPINNED-x86_64
-readonly SHA256_AARCH64=UNPINNED-aarch64
+readonly SHA256_X86_64=39fbdf9ae56a138fe6ec4766706b2acaecc47ab65641b91447cbe38cc1b99740
+readonly SHA256_AARCH64=ae6ea5a359ffdd1d50b470ea976438dc1bed5d98112028515b2bc89475e3f2d2
 # Served by digest, immutable: the address names the file it must be.
 readonly ASSETS=https://hopsense.net/updates/assets
 
