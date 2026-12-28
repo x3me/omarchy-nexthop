@@ -182,24 +182,27 @@ BarWidget {
   }
 
   function streamExited(code) {
+    // No agent, one too old for `stream`, or one that no longer serves
+    // this plugin's contract: the exit says which. Anything else (an agent
+    // updated under the stream, a crash) is a reader to bring back.
+    var why = Agent.exitStatus(code, root.source)
+    // Not its own build: not tried again until it is installed again.
+    // Latched first, for this source's stream only: the status set below
+    // takes readiness away, which restarts the stream at once, and a
+    // restart under way would start it again.
+    if (why === "damaged" && root.streamGen === root.readGen) root.streamDamaged = true
     if (root.restarting) {
       root.restarting = false
       root.startStream()
       return
     }
     if (root.streamGen !== root.readGen) return
-    // No agent, one too old for `stream`, or one that no longer serves
-    // this plugin's contract: the exit says which. Anything else (an agent
-    // updated under the stream, a crash) is a reader to bring back.
-    var why = Agent.exitStatus(code, root.source)
     if (why !== "") {
       root.agentStatus = why
       root.live = null
       root.recent = null
       root.appsData = null
     }
-    // Not its own build: not tried again until it is installed again.
-    if (why === "damaged") root.streamDamaged = true
     if (why === "damaged" || root.streamWithheld()) return
     root.failures += 1
     retryStream.interval = Math.min(60000, 2000 * Math.pow(2, Math.min(5, root.failures - 1)))
