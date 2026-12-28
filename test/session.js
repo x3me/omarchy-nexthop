@@ -384,17 +384,21 @@ check(/var i = root\.tabNames\.indexOf\(name === "Setup" \? "Settings" : name\)/
 for (const [f, n] of [["SwitchCard.qml", 2], ["AgentCard.qml", 1]])
   check((code(f).match(/PanelToolTip \{[^}]*width: Math\.min\(implicitWidth, Style\.space\(360\)\)/g) || []).length === n,
     `${f}: its long tooltips wrap`);
-// HopSense removed under a running reader: looked for once, by bin/agent,
-// when its reading turns to not running; gone, the stream is started again;
-// the source is never changed here.
+// HopSense removed under a running reader: looked for by bin/agent a few
+// seconds after its reading turns to not running (an uninstall stops the
+// agent before it deletes the program) and when the panel opens on it;
+// gone, the stream is started again; the source is never changed here.
 {
   const look = bar.slice(bar.indexOf("property bool hsLooked: false"), bar.indexOf("function checkAgain()"));
   check(/command: \["sh", root\.agentBin, "hopsense", "--version"\]/.test(look)
-    && /if \(root\.agentStatus !== "not-running" \|\| root\.source !== "hopsense"\) return\s*if \(root\.hsLooked \|\| hsLook\.running\) return\s*root\.hsLooked = true/.test(look)
-    && /if \(root\.agentStatus === "ok"\) \{ root\.hsLooked = false; return \}/.test(look)
+    && /if \(root\.agentStatus === "ok"\) \{ root\.hsLooked = false; hsLookSoon\.stop\(\); return \}/.test(look)
+    && /if \(root\.agentStatus !== "not-running" \|\| root\.source !== "hopsense"\) return\s*if \(!root\.hsLooked\) hsLookSoon\.restart\(\)/.test(look)
+    && /Timer \{ id: hsLookSoon; interval: 3000; onTriggered: root\.lookForHopSense\(\) \}/.test(look)
+    && /onOpenedChanged: if \(root\.opened\) root\.lookForHopSense\(\)/.test(look)
+    && /function lookForHopSense\(\) \{\s*if \(root\.agentStatus !== "not-running" \|\| root\.source !== "hopsense" \|\| hsLook\.running\) return/.test(look)
     && /if \(hsLook\.gen !== root\.readGen \|\| root\.source !== "hopsense"\) return\s*if \(code === 127 && root\.agentStatus === "not-running"\) root\.checkAgain\(\)/.test(look)
     && !/useEngine|useHopSense|source =/.test(look) && /root\.hsLooked = false\s*root\.restartStream\(\)/.test(bar),
-    "HopSense not running: its program looked for once a turn, a stale answer dropped, the stream restarted only when it is gone, no switch");
+    "HopSense not running: its program looked for after the turn and on opening, a stale answer dropped, the stream restarted only when it is gone, no switch");
 }
 const carry = panel.slice(panel.indexOf("function carryOverSettings"), panel.indexOf("onAgentReadyChanged: {"));
 check(/if \(writes === null\) return/.test(carry) && (carry.match(/writeSetting\("settingsCarried", true\)/g) || []).length === 2

@@ -185,16 +185,24 @@ BarWidget {
   // HopSense taken off this computer under a running reader: the reader
   // runs on from its deleted program and keeps saying "not running", so the
   // panel offered to start a HopSense that was no longer there. When
-  // HopSense's reading turns to not running, bin/agent is asked once
-  // whether its program is still there (`--version`): gone (127), and the
-  // stream is started again, whose own 127 says "no longer installed";
-  // there, and nothing changes. An answer under another source is dropped,
-  // and nothing here ever changes the source.
+  // HopSense's reading turns to not running, bin/agent is asked whether its
+  // program is still there (`--version`): gone (127), and the stream is
+  // started again, whose own 127 says "no longer installed"; there, and
+  // nothing changes. Asked once a few seconds after the turn, not at it
+  // (an uninstall stops the agent before it deletes the program: a look at
+  // the turn found it still there, on the Minisforum), and again whenever
+  // the panel opens on that card. An answer under another source is
+  // dropped, and nothing here ever changes the source.
   property bool hsLooked: false
   onAgentStatusChanged: {
-    if (root.agentStatus === "ok") { root.hsLooked = false; return }
+    if (root.agentStatus === "ok") { root.hsLooked = false; hsLookSoon.stop(); return }
     if (root.agentStatus !== "not-running" || root.source !== "hopsense") return
-    if (root.hsLooked || hsLook.running) return
+    if (!root.hsLooked) hsLookSoon.restart()
+  }
+  Timer { id: hsLookSoon; interval: 3000; onTriggered: root.lookForHopSense() }
+  onOpenedChanged: if (root.opened) root.lookForHopSense()
+  function lookForHopSense() {
+    if (root.agentStatus !== "not-running" || root.source !== "hopsense" || hsLook.running) return
     root.hsLooked = true
     hsLook.gen = root.readGen
     hsLook.running = true
