@@ -237,6 +237,8 @@ Column {
       HoverHandler { id: installInfoHover }
       PanelToolTip {
         visible: installInfoHover.hovered && installInfo.idle
+        // The shell's tooltip wraps only once its width is capped.
+        width: Math.min(implicitWidth, Style.space(360))
         text: "Nexthop's engine: HopSense's open-source agent, built under Nexthop's name. "
           + "From hopsense.net, the one build this Nexthop pins, checked against its SHA-256 "
           + "before it is used. Installed for your user: no account, no root. Nothing is "

@@ -128,6 +128,7 @@ Column {
       HoverHandler { id: switchInfoHover }
       PanelToolTip {
         visible: switchInfoHover.hovered
+        width: Math.min(implicitWidth, Style.space(360))
         text: card.switchTip
       }
     }
@@ -216,6 +217,8 @@ Column {
       HoverHandler { id: infoHover }
       PanelToolTip {
         visible: infoHover.hovered && card.consentTip !== ""
+        // The shell's tooltip wraps only once its width is capped.
+        width: Math.min(implicitWidth, Style.space(360))
         text: card.consentTip
       }
     }

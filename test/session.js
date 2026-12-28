@@ -378,6 +378,12 @@ check(/text: Agent\.modulesLine\(card\.panel\.modulesData\)/.test(code("SwitchCa
   "the told line counts the modules, never quotes the agent's sentence");
 check(/var i = root\.tabNames\.indexOf\(name === "Setup" \? "Settings" : name\)/.test(panel)
   && /"Apps", "Events", "Settings"\]/.test(panel), "the cog's tab is Settings, and Setup still reaches it");
+// The long tooltips 0.3.1 put details behind are capped, so the shell's
+// tooltip wraps them (it wraps only once its width is capped; uncapped, the
+// note's ran off the panel's left edge on one line).
+for (const [f, n] of [["SwitchCard.qml", 2], ["AgentCard.qml", 1]])
+  check((code(f).match(/PanelToolTip \{[^}]*width: Math\.min\(implicitWidth, Style\.space\(360\)\)/g) || []).length === n,
+    `${f}: its long tooltips wrap`);
 // HopSense removed under a running reader: looked for once, by bin/agent,
 // when its reading turns to not running; gone, the stream is started again;
 // the source is never changed here.

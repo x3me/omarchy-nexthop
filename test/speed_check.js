@@ -50,6 +50,8 @@ const run = (result, said, extra) => init + "\n" + call(Object.assign({ asked_at
   check(A.speedAnswer(run("exploded", "x")).result === "error", "an unknown result is an error, never a success");
   check(A.speedAnswer(init + "\n" + call("HopSense is not running on this computer, so it cannot run a check now.", true)).result === "error",
     "the tool's own failure (isError) is an error");
+  check(A.speedAnswer(init + "\n" + call({ result: "measured", said: "Measured: 1 Mbps down." }, true)).result === "error",
+    "a failure is an error even when its text reads like an answer");
   check(A.speedAnswer(init + "\n" + JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "x" } })).result === "error",
     "a protocol error is an error");
   check(A.speedAnswer(init + "\n") === null, "no answer to the call is no answer");
