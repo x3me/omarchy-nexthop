@@ -218,14 +218,6 @@ Item {
     return modeColor
   }
 
-  // One animator for both legs, stopped the moment the liveness claim stops
-  // being true: a panel left open must never keep pulsing over stale data.
-  property real ringPhase: 0
-  NumberAnimation on ringPhase {
-    running: root.sparkLive && root.motionOk
-    loops: Animation.Infinite
-    from: 0; to: 1; duration: 1400
-  }
   // Omarchy's own animation preference; a user who turns the bar's motion off
   // gets a static second circle rather than nothing, so the claim still reads.
   readonly property bool motionOk: {
@@ -341,24 +333,62 @@ Item {
         // the connectors are side by side, so it is six for the panel,
         // not six per leg.
         antialiasing: true
-        // Repainting on every phase tick is what the ring costs; the series
-        // only changes every five seconds.
-        property real phase: root.ringPhase
+        // Painted only when what it draws changes: the series (every five
+        // seconds), the shared scale, its size, or a colour (a theme
+        // change). The ring that pulses is the item below, never a repaint:
+        // repainting both canvases on every frame of the pulse was 13.5 % of
+        // a core on a 3840x2160 screen while the Overview was open.
         property var series: parent.series
         property real sparkScale: root.sparkMax
-        onPhaseChanged: requestPaint()
+        property color downTone: Commons.Color.urgent
+        // Colours come from leg.colorFn, whose thresholds read the theme
+        // through these; a change of any of them is a change of the paint.
+        readonly property string tones: String(root.dimColor) + String(root.modeColor) + String(downTone)
         onSeriesChanged: requestPaint()
         onSparkScaleChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onTonesChanged: requestPaint()
         onPaint: {
           var ctx = getContext("2d")
           Spark.draw(ctx, width, height, series, {
             max: sparkScale,
-            phase: phase,
-            live: root.sparkLive,
-            motion: root.motionOk,
-            downColor: Commons.Color.urgent,
+            downColor: downTone,
             colorFor: leg.colorFn
           })
+        }
+
+        // The ring on the newest mark: it says the reading is live, so it
+        // is gone the moment the panel calls the data stale, and on a gap.
+        // Its own small item, over the canvas in the canvas's coordinates,
+        // whose size and opacity animate (Spark.ringShape); still when the
+        // desktop's motion is off.
+        readonly property var ringPos: Spark.ringAt(width, height, series, {
+          max: sparkScale, live: root.sparkLive, downColor: downTone, colorFor: leg.colorFn
+        })
+        Rectangle {
+          id: ring
+          visible: spark.visible && spark.ringPos !== null
+          property real phase: 0
+          readonly property var shape: Spark.ringShape(phase, root.motionOk)
+          // A Rectangle's border is drawn inside its edge; the canvas's arc
+          // was stroked across its radius, so the edge is the radius plus
+          // half the stroke.
+          width: 2 * (shape.r + Spark.RING_STROKE / 2)
+          height: width
+          radius: width / 2
+          x: (spark.ringPos ? spark.ringPos.x : 0) - width / 2
+          y: (spark.ringPos ? spark.ringPos.y : 0) - height / 2
+          color: "transparent"
+          border.width: Spark.RING_STROKE
+          border.color: spark.ringPos ? spark.ringPos.color : "transparent"
+          opacity: shape.alpha
+          antialiasing: true
+          NumberAnimation on phase {
+            running: ring.visible && root.motionOk
+            loops: Animation.Infinite
+            from: 0; to: 1; duration: 1400
+          }
         }
       }
       Text {

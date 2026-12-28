@@ -13,7 +13,8 @@ const path = require("path");
 
 const src = require("./ui").read("pathspark.js");
 const Spark = new Function(
-  src + "\nreturn { draw: draw, slots: slots, sharedMax: sharedMax };")();
+  src + "\nreturn { draw: draw, slots: slots, sharedMax: sharedMax, ringAt: ringAt, ringShape: ringShape,"
+  + " PAD: PAD, RING_R: RING_R, DOT_R: DOT_R, RING_STROKE: RING_STROKE };")();
 
 function recorder(w, h) {
   const marks = [];
@@ -57,8 +58,8 @@ function recorder(w, h) {
   };
 }
 
-const opts = (phase, live, motion) => ({
-  max: 50, phase, live, motion,
+const opts = (live) => ({
+  max: 50, live,
   colorFor: () => "#9ece6a", downColor: "#f7768e", dimColor: "#565f89",
 });
 
@@ -80,25 +81,79 @@ const cases = {
 };
 
 let checks = 0, bad = [];
+const outside = (w, h, m) => m.x0 < -0.01 || m.y0 < -0.01 || m.x1 > w + 0.01 || m.y1 > h + 0.01;
 for (const [w, h] of [[120, 22], [60, 22], [200, 22], [120, 16], [40, 12]]) {
   for (const [name, series] of Object.entries(cases)) {
-    for (const phase of [0, 0.25, 0.5, 0.75, 1]) {
-      for (const [live, motion] of [[true, true], [true, false], [false, false]]) {
-        const ctx = recorder(w, h);
-        Spark.draw(ctx, w, h, series, opts(phase, live, motion));
-        for (const m of ctx.marks) {
-          checks++;
-          const out = m.x0 < -0.01 || m.y0 < -0.01
-                   || m.x1 > w + 0.01 || m.y1 > h + 0.01;
-          if (out) {
-            bad.push(`${w}x${h} ${name} phase=${phase} motion=${motion}: `
-              + `${m.what} spans x[${m.x0.toFixed(2)},${m.x1.toFixed(2)}] `
-              + `y[${m.y0.toFixed(2)},${m.y1.toFixed(2)}]`);
-          }
-        }
+    // The canvas: the line, the down bars and the newest dot, never a ring
+    // (the ring is an item of its own, so the canvas is not painted again
+    // for every frame of its pulse).
+    const ctx = recorder(w, h);
+    Spark.draw(ctx, w, h, series, opts(true));
+    for (const m of ctx.marks) {
+      checks++;
+      if (m.what === "ring") bad.push(`${w}x${h} ${name}: the canvas paints a ring`);
+      if (outside(w, h, m))
+        bad.push(`${w}x${h} ${name}: ${m.what} spans x[${m.x0.toFixed(2)},${m.x1.toFixed(2)}] `
+          + `y[${m.y0.toFixed(2)},${m.y1.toFixed(2)}]`);
+    }
+    // The ring item, at every point of its pulse and still: inside the
+    // canvas wherever the newest mark lands.
+    for (const live of [true, false]) {
+      const at = Spark.ringAt(w, h, series, opts(live));
+      if (!live && at !== null) bad.push(`${w}x${h} ${name}: a ring over data that is not live`);
+      if (!at) continue;
+      for (const [phase, motion] of [[0, true], [0.25, true], [0.5, true], [0.75, true], [1, true], [0, false]]) {
+        const sh = Spark.ringShape(phase, motion);
+        const e = sh.r + Spark.RING_STROKE / 2;
+        checks++;
+        if (outside(w, h, { x0: at.x - e, y0: at.y - e, x1: at.x + e, y1: at.y + e }))
+          bad.push(`${w}x${h} ${name} phase=${phase} motion=${motion}: the ring spans `
+            + `x[${(at.x - e).toFixed(2)},${(at.x + e).toFixed(2)}] y[${(at.y - e).toFixed(2)},${(at.y + e).toFixed(2)}]`);
       }
     }
   }
+}
+// Where the ring goes: on the last slot, whatever its kind; on the down bar
+// for a down sample; none on a gap. The 0.2.39 defect put it on the last
+// measured point instead.
+{
+  const w = 120, h = 22, o = opts(true);
+  const eq = (a, b) => Math.abs(a - b) < 1e-9;
+  const want = (what, got, ok) => { checks++; if (!ok) bad.push(`ring: ${what} (${JSON.stringify(got)})`); };
+  let r = Spark.ringAt(w, h, cases["newest is down"], o);
+  want("a down newest slot is ringed at the down bar, in the down colour", r,
+    r && eq(r.x, w - Spark.PAD) && eq(r.y, h - Spark.PAD) && r.color === "#f7768e");
+  r = Spark.ringAt(w, h, cases["newest is a gap"], o);
+  want("a gap gets no ring", r, r === null);
+  r = Spark.ringAt(w, h, cases["all gaps"], o);
+  want("nothing measured gets no ring", r, r === null);
+  r = Spark.ringAt(w, h, cases["one lone measured slot"], o);
+  want("a lone newest point is ringed at the right edge", r, r && eq(r.x, w - Spark.PAD) && r.color === "#9ece6a");
+  const still = Spark.ringShape(0.6, false);
+  want("still when motion is off", still, still.r === Spark.RING_R && still.alpha === 0.4);
+  const a = Spark.ringShape(0, true), b = Spark.ringShape(1, true);
+  want("the pulse grows from the dot and fades out", [a, b],
+    a.r === Spark.DOT_R && b.r === Spark.RING_R && a.alpha === 0.5 && b.alpha === 0);
+}
+
+// PathChain.qml: the canvas is painted again only when what it draws
+// changes, and the one animation is the ring item's, stopped with the
+// liveness claim (and still when the desktop's motion is off).
+{
+  const qml = require("./ui").read("PathChain.qml").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  const repaints = (qml.match(/on(\w+)Changed: requestPaint\(\)/g) || []).map((m) => m.replace(/: requestPaint\(\)/, ""));
+  checks++;
+  if (JSON.stringify(repaints) !== JSON.stringify(["onSeriesChanged", "onSparkScaleChanged", "onWidthChanged", "onHeightChanged", "onTonesChanged"]))
+    bad.push(`PathChain: the canvas repaints on ${repaints.join(", ")}`);
+  const anims = qml.match(/NumberAnimation on \w+ \{[^}]*\}/g) || [];
+  checks++;
+  if (anims.length !== 1 || !/NumberAnimation on phase/.test(anims[0])
+      || !/running: ring\.visible && root\.motionOk/.test(anims[0]))
+    bad.push(`PathChain: the animations are ${JSON.stringify(anims)}`);
+  checks++;
+  if (!/visible: spark\.visible && spark\.ringPos !== null/.test(qml)
+      || !/Spark\.ringAt\(width, height, series, \{\s*max: sparkScale, live: root\.sparkLive/.test(qml))
+    bad.push("PathChain: the ring is not placed by Spark.ringAt with the liveness claim");
 }
 
 if (!checks) {

@@ -116,28 +116,41 @@ function newestIndex(series) {
     return -1;
 }
 
+// Where every mark goes, for a canvas w x h holding n slots: one margin on
+// all four sides, so a ring fits wherever a mark can land (at the top of the
+// scale, on the down bar, or at either end). draw() and ringAt() both use
+// it, so the ring cannot sit anywhere the line does not end.
+function layout(w, h, n, max) {
+    var downY = h - PAD;
+    var plotTop = PAD;
+    var plotH = Math.max(1, downY - DOWN_GAP - plotTop);
+    var left = PAD, right = w - PAD;
+    var m = max || SCALE_FLOOR_MS;
+    return {
+        downY: downY,
+        x: function (i) { return left + i * (n > 1 ? (right - left) / (n - 1) : 0); },
+        y: function (v) { return plotTop + plotH - (Math.min(v, m) / m) * plotH; }
+    };
+}
+
 /**
- * Paint one leg.
+ * Paint one leg: the line, the down bars and the newest mark's dot. The
+ * ring that says it is live is not painted here: it is an item of its own
+ * over the canvas (PathChain's ring), placed by ringAt(), so the canvas is
+ * painted again only when the series, the scale, the size or a colour
+ * changes. Until 0.3.1 the ring was painted here at every frame of its
+ * animation, both canvases, which was 13.5 % of a core on a 3840x2160
+ * screen while the Overview was open.
  *
- * `opts`: { max, phase, live, motion, colorFor, downColor, dimColor }
- * `phase` runs 0..1 and drives the ring; `colorFor(ms, down)` is the panel's
+ * `opts`: { max, colorFor, downColor }. `colorFor(ms, down)` is the panel's
  * own `legColor`, passed in rather than reimplemented.
  */
 function draw(ctx, w, h, series, opts) {
     ctx.clearRect(0, 0, w, h);
     if (!series || series.length === 0 || w <= 0 || h <= 0) return;
 
-    var max = opts.max || SCALE_FLOOR_MS;
-
-    // One margin on all four sides, so a ring fits wherever a mark can
-    // land: at the top of the scale, on the down bar, or at either end.
-    var downY = h - PAD;
-    var plotTop = PAD;
-    var plotH = Math.max(1, downY - DOWN_GAP - plotTop);
-    var left = PAD, right = w - PAD;
-    var step = series.length > 1 ? (right - left) / (series.length - 1) : 0;
-
-    function yOf(v) { return plotTop + plotH - (Math.min(v, max) / max) * plotH; }
+    var at = layout(w, h, series.length, opts.max);
+    var downY = at.downY;
 
     // The measured line, cut at every gap so nothing is ever drawn across one.
     var run = [];
@@ -172,7 +185,7 @@ function draw(ctx, w, h, series, opts) {
     }
 
     for (var i = 0; i < series.length; i++) {
-        var p = series[i], x = left + i * step;
+        var p = series[i], x = at.x(i);
         if (!p) { flushLine(); flushDown(); continue; }
         if (p.down) {
             flushLine();
@@ -180,44 +193,53 @@ function draw(ctx, w, h, series, opts) {
             continue;
         }
         flushDown();
-        run.push({ x: x, y: yOf(p.v), c: opts.colorFor(p.v, false) });
+        run.push({ x: x, y: at.y(p.v), c: opts.colorFor(p.v, false) });
     }
     flushLine();
     flushDown();
 
-    // The ring goes on the LAST SLOT DRAWN, whatever kind it is.
-    //
-    // A down sample is a measurement: a probe went out and nothing answered,
-    // which is a reading arriving. So it pulses, in red, like any other newest
-    // mark. Only a gap gets no ring, because nothing arrived to claim. The
-    // reference implementation never pulses a down marker, and it strands the
-    // ring back at the last measured point while the line's real end sits
-    // somewhere else, which reads as a rendering fault.
-    // [D, Plamen, 2026-09-12]
-    var last = series.length - 1;
-    if (!series[last]) return;
-    var lx = left + last * step;
-    var ly = series[last].down ? downY : yOf(series[last].v);
-    var col = series[last].down ? opts.downColor
-                                : opts.colorFor(series[last].v, false);
-
-    if (opts.live) {
-        ctx.beginPath();
-        if (opts.motion) {
-            ctx.arc(lx, ly, DOT_R + opts.phase * (RING_R - DOT_R), 0, Math.PI * 2);
-            ctx.globalAlpha = 0.5 * (1 - opts.phase);
-        } else {
-            // The claim is still made, without motion.
-            ctx.arc(lx, ly, RING_R, 0, Math.PI * 2);
-            ctx.globalAlpha = 0.4;
-        }
-        ctx.strokeStyle = col;
-        ctx.lineWidth = RING_STROKE;
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-    }
+    var end = newestMark(w, h, series, opts);
+    if (!end) return;
     ctx.beginPath();
-    ctx.arc(lx, ly, DOT_R, 0, Math.PI * 2);
-    ctx.fillStyle = col;
+    ctx.arc(end.x, end.y, DOT_R, 0, Math.PI * 2);
+    ctx.fillStyle = end.color;
     ctx.fill();
+}
+
+// The newest mark: the LAST SLOT DRAWN, whatever kind it is.
+//
+// A down sample is a measurement: a probe went out and nothing answered,
+// which is a reading arriving. So it is marked, in red, like any other
+// newest mark, at the down bar. Only a gap gets no mark, because nothing
+// arrived to claim. The reference implementation never pulses a down
+// marker, and it strands the ring back at the last measured point while
+// the line's real end sits somewhere else, which reads as a rendering
+// fault. [D, Plamen, 2026-09-12]
+function newestMark(w, h, series, opts) {
+    if (!series || series.length === 0 || w <= 0 || h <= 0) return null;
+    var last = series.length - 1;
+    if (!series[last]) return null;
+    var at = layout(w, h, series.length, opts.max);
+    return {
+        x: at.x(last),
+        y: series[last].down ? at.downY : at.y(series[last].v),
+        color: series[last].down ? opts.downColor : opts.colorFor(series[last].v, false)
+    };
+}
+
+/** Where the ring goes, in the canvas's own coordinates, or null: on the
+ *  newest mark, and only while the reading is live (`opts.live`: never over
+ *  stale data). */
+function ringAt(w, h, series, opts) {
+    if (!opts.live) return null;
+    return newestMark(w, h, series, opts);
+}
+
+/** The ring at a point of its pulse (`phase` 0..1): its radius to the
+ *  middle of its stroke, and its opacity. Still, when the desktop's motion
+ *  is off: the claim is still made, without motion. */
+function ringShape(phase, motion) {
+    if (!motion) return { r: RING_R, alpha: 0.4 };
+    var t = Math.max(0, Math.min(1, phase || 0));
+    return { r: DOT_R + t * (RING_R - DOT_R), alpha: 0.5 * (1 - t) };
 }
