@@ -97,10 +97,11 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
     "the tile is Failed sends, the driver's count, never \"0 of 547 K\" nor a percentage");
   check(/The Wi-Fi "\s*\+ "driver reported these sends failed; this is not internet packet loss\."/.test(wifi),
     "the note says what the count is, and what it is not");
-  check(/"Retries: the share of sends retried over the last minute; many usually mean a "/.test(wifi)
-    && /"Retries: a count since this connection began, until a minute's share is read\. "/.test(wifi)
+  check(/"Retries: retry attempts per 100 sends over the last minute, which can pass 100\. "/.test(wifi)
+    && /"Retries: the driver's count since this connection began\. "/.test(wifi)
+    && !/share of sends retried|until a minute's share/.test(wifi)
     && /typeof tab\.link\.retry_pct === "number"/.test(wifi),
-    "the retry share is named as the last minute's, its fallback count as since the connection began");
+    "retries named as what the driver gives: attempts per 100 sends over a minute (can pass 100), else its count since the connection began");
   check(!/Since this connection began\. Retries/.test(wifi), "no claim that the retry share is since the connection began");
   check(!/Behavior on|NumberAnimation|SequentialAnimation/.test(wifi),
     "nothing on the Wi-Fi tab animates: an ease every two seconds made it the costliest tab open");
@@ -270,7 +271,13 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   check(/if \(barMark === "done" \|\| barMark === "failed" \|\| barMark === "reused"\) barMarkClear\.restart\(\)/.test(panel)
     && /Timer \{ id: barMarkClear; interval: Agent\.BAR_MARK_MS; onTriggered: root\.clearBarAsk\(\) \}/.test(panel),
     "done, reused or failed clears after a few seconds");
-  check(/if \(barSeen === "replaced"\) \{ barLost\.stop\(\); root\.clearBarAsk\(\) \}\s*else if \(barSeen === "missing"\) barLost\.restart\(\)\s*else barLost\.stop\(\)/.test(panel)
+  // A replaced request is cleared a turn later, and only while it is still
+  // the same one: not from inside the binding it feeds, never a newer press.
+  check(/function clearReplaced\(asked\) \{\s*Qt\.callLater\(function \(\) \{\s*if \(root\.barAsk\.on && root\.barAsk\.askedAt === asked && root\.barSeen === "replaced"\) root\.clearBarAsk\(\)/.test(panel),
+    "a replaced request is cleared the next event turn, only if it is still the same request");
+  check(/Text \{\s*textFormat: Text\.PlainText\s*width: parent\.width\s*wrapMode: Text\.WordWrap\s*visible: tab\.events\.length === 0/.test(code("EventsTab.qml")),
+    "the Events tab's empty message wraps inside the tab");
+  check(/if \(barSeen === "replaced"\) \{ barLost\.stop\(\); root\.clearReplaced\(barAsk\.askedAt\) \}\s*else if \(barSeen === "missing"\) barLost\.restart\(\)\s*else barLost\.stop\(\)/.test(panel)
     && /Timer \{ id: barLost; interval: Agent\.BAR_LOST_MS; onTriggered: if \(root\.barSeen === "missing"\) root\.clearBarAsk\(\) \}/.test(panel)
     && /Agent\.barAskSeen\(barAsk\.askedAt, speed\)/.test(panel),
     "replaced clears at once, missing after BAR_LOST_MS, never a retry");

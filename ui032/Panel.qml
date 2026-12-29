@@ -714,6 +714,13 @@ Panel {
   property var barAsk: ({ on: false, answer: "", checkOk: null, askedAt: null })
   readonly property string barMark: Agent.barMarkOf(barAsk, speed)
   function clearBarAsk() { root.barAsk = { on: false, answer: "", checkOk: null, askedAt: null } }
+  // Out of the binding's own change: the next event turn, and only while
+  // the same request is still the one replaced (a newer press survives).
+  function clearReplaced(asked) {
+    Qt.callLater(function () {
+      if (root.barAsk.on && root.barAsk.askedAt === asked && root.barSeen === "replaced") root.clearBarAsk()
+    })
+  }
   onBarMarkChanged: {
     if (barMark === "done" || barMark === "failed" || barMark === "reused") barMarkClear.restart()
     else barMarkClear.stop()
@@ -726,7 +733,7 @@ Panel {
   readonly property string barSeen: barAsk.on && (barAsk.answer === "running" || barAsk.answer === "waiting")
     ? Agent.barAskSeen(barAsk.askedAt, speed) : ""
   onBarSeenChanged: {
-    if (barSeen === "replaced") { barLost.stop(); root.clearBarAsk() }
+    if (barSeen === "replaced") { barLost.stop(); root.clearReplaced(barAsk.askedAt) }
     else if (barSeen === "missing") barLost.restart()
     else barLost.stop()
   }

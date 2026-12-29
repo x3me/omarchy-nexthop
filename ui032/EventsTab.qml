@@ -371,6 +371,8 @@ Column {
 
   Text {
     textFormat: Text.PlainText
+    width: parent.width
+    wrapMode: Text.WordWrap
     visible: tab.events.length === 0
     text: tab.emptyWords(tab.foldedGaps)
     color: tab.panel.dim

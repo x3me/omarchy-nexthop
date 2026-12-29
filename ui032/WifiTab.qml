@@ -567,9 +567,8 @@ Column {
       textFormat: Text.PlainText
       width: parent.width
       text: (typeof tab.link === "object" && tab.link && typeof tab.link.retry_pct === "number"
-          ? "Retries: the share of sends retried over the last minute; many usually mean a "
-            + "busy or noisy channel. "
-          : "Retries: a count since this connection began, until a minute's share is read. ")
+          ? "Retries: retry attempts per 100 sends over the last minute, which can pass 100. "
+          : "Retries: the driver's count since this connection began. ")
         + "Failed sends and beacon loss: counts since this connection began. The Wi-Fi "
         + "driver reported these sends failed; this is not internet packet loss."
       color: tab.panel.dim
