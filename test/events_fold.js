@@ -152,7 +152,7 @@ equal(Link({ ts: 100, ended_ts: 100 }), "", "link instant");
   equal(/quiet log is the good outcome/.test(Empty(1)), false, "a sole 45 s gap: never a quiet log");
   equal(Empty(1), "Nothing listed. 1 short gap of under a minute, when nothing was measured, left out.", "said, quietly");
   equal(Empty(0), "Nothing to report. A quiet log is the good outcome.", "nothing at all left out: quiet");
-  if (!/out \+= \(out \? " \\u00b7 " : ""\) \+ tab\.foldedGaps/.test(evSrc) || !/text: tab\.emptyWords\(tab\.foldedGaps\)/.test(evSrc))
+  if (!/if \(tab\.foldedGaps > 0\)\s*out \+= \(out \? " \\u00b7 " : ""\) \+ tab\.foldedGaps/.test(evSrc) || !/text: tab\.emptyWords\(tab\.foldedGaps\)/.test(evSrc))
     throw new Error("the folded gaps are not counted beside the heading, or the empty list ignores them");
 }
 

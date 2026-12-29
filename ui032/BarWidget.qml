@@ -438,7 +438,7 @@ BarWidget {
     var doc = started && code === 0 ? Agent.parseDoc(scoredLook.out) : null
     scoredLook.out = ""
     var act = Agent.scoredEnded(root.scoredGate, { gen: scoredLook.gen, nowGen: root.readGen,
-                                                   code: code, doc: doc, started: started })
+                                                   code: code, doc: doc })
     if (act === "show") root.scoredKnown = true
     else if (act === "retry") scoredRetry.restart()
     else if (act === "look") root.lookForScored()

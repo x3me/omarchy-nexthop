@@ -812,15 +812,16 @@ function scoredAsk(s, gen) {
     s.looks += 1; s.running = true; s.runGen = gen;
     return "look";
 }
-/** A look ended. `q`: { gen (the look's), nowGen, code, doc (parsed, or
- *  null), started (false: its process never started) }. "show" (the index
+/** A look ended. `q`: { gen (the look's), nowGen, code (-1: its process
+ *  never started), doc (parsed, or null) }. "show" (the index
  *  is shown from now on), "retry" (again in SCORED_LOOK_MS), "look" (it
  *  was an older source's: look now for this one) or "none". */
 function scoredEnded(s, q) {
     s.running = false;
     if (q.gen !== q.nowGen) return s.want && !s.known ? "look" : "none";
     if (s.known) return "none";
-    if (q.started === false || q.code !== 0 || !q.doc || scoredMinute(q.doc) || s.looks >= SCORED_LOOKS) {
+    // A process that never started comes here with code -1 and no doc.
+    if (q.code !== 0 || !q.doc || scoredMinute(q.doc) || s.looks >= SCORED_LOOKS) {
         s.known = true;
         return "show";
     }

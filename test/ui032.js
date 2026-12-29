@@ -150,28 +150,28 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
     const g = A.scoredState();
     const empty = { rows: [{ t: 1, index: null, index_minutes: 0 }] };
     const scored = { rows: [{ t: 1, index: 100, index_minutes: 1 }] };
-    check(A.scoredAsk(g, 1) === "look" && A.scoredEnded(g, { gen: 1, nowGen: 1, code: 0, doc: empty, started: true }) === "retry",
+    check(A.scoredAsk(g, 1) === "look" && A.scoredEnded(g, { gen: 1, nowGen: 1, code: 0, doc: empty }) === "retry",
       "an unscored hour: looked again later");
     check(A.scoredAsk(g, 1) === "look", "the retry looks");
     A.scoredReset(g);                       // a new source while that look still runs
     check(A.scoredAsk(g, 2) === "none" && g.want === true, "the new source's index (the same 100) waits for the old look's end");
-    check(A.scoredEnded(g, { gen: 1, nowGen: 2, code: 0, doc: scored, started: true }) === "look",
+    check(A.scoredEnded(g, { gen: 1, nowGen: 2, code: 0, doc: scored }) === "look",
       "the old look ends: its answer is the old source's, and a look for the new one starts");
-    check(A.scoredAsk(g, 2) === "look" && A.scoredEnded(g, { gen: 2, nowGen: 2, code: 0, doc: scored, started: true }) === "show",
+    check(A.scoredAsk(g, 2) === "look" && A.scoredEnded(g, { gen: 2, nowGen: 2, code: 0, doc: scored }) === "show",
       "the new source's look finds a scored minute: the index shows, with no change of index needed");
     const f = A.scoredState();
     A.scoredAsk(f, 1);
-    check(A.scoredEnded(f, { gen: 1, nowGen: 1, code: -1, doc: null, started: false }) === "show" && f.running === false,
+    check(A.scoredEnded(f, { gen: 1, nowGen: 1, code: -1, doc: null }) === "show" && f.running === false,
       "a look that never started shows the index, and frees the slot");
     const m = A.scoredState();
     let act = "";
     for (let i = 0; i < A.SCORED_LOOKS + 3 && act !== "show"; i++) {
       if (A.scoredAsk(m, 1) !== "look") break;
-      act = A.scoredEnded(m, { gen: 1, nowGen: 1, code: 0, doc: empty, started: true });
+      act = A.scoredEnded(m, { gen: 1, nowGen: 1, code: 0, doc: empty });
     }
     check(act === "show" && m.looks === A.SCORED_LOOKS, "the looks give up after SCORED_LOOKS and show the index", m.looks);
     const n = A.scoredState();
-    check(A.scoredReset(n) === undefined && A.scoredEnded(n, { gen: 1, nowGen: 2, code: 0, doc: scored, started: true }) === "none",
+    check(A.scoredReset(n) === undefined && A.scoredEnded(n, { gen: 1, nowGen: 2, code: 0, doc: scored }) === "none",
       "an old look ending with nothing waiting starts nothing");
   }
   // A provisional low index is not a fault: its degraded is masked while
