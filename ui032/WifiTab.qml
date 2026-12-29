@@ -32,13 +32,10 @@ Column {
     return "for " + Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
-  // The frames the radio gave up on, as a share of those it sent since
-  // this connection began ("0 %", "< 0.01 %"): agent.js lostWords. The
-  // bare count where the driver gives no frames-sent figure (the note
-  // under the row says so).
-  function failedWords(st) { return Agent.lostWords(st).display }
-  readonly property bool failedBare: !!station && typeof station.tx_failed === "number"
-    && !(typeof station.tx_packets === "number" && station.tx_packets > 0)
+  // The driver's count of failed sends since this connection began, as it
+  // reports it (agent.js failedSends): a count, never a share of frames
+  // sent, which the kernel counts in other units.
+  function failedWords(st) { return Agent.failedSends(st) }
 
   readonly property var linkEvents: {
     var all = panel.eventsData && panel.eventsData.events
@@ -530,9 +527,10 @@ Column {
         }
       }
 
-      // The retry share is the agent's, over the last minute's sends; a
-      // driver that keeps no retry count gives none, whose zero is not a
-      // count, so then the cumulative retries are not shown either.
+      // The retry share is the agent's, over the window between its last
+      // two readings of the station (a minute apart); a driver that keeps
+      // no retry count gives none, whose zero is not a count, so then the
+      // cumulative retries are not shown either.
       readonly property var retryPct: tab.link ? tab.link.retry_pct : null
       AirStat {
         width: parent.cell
@@ -545,12 +543,12 @@ Column {
         frac: typeof parent.retryPct === "number" ? parent.retryPct / 10 : 0
         bad: typeof parent.retryPct === "number" && parent.retryPct > 5
       }
-      // Frames lost as a share of the frames sent, plain: no threshold for
-      // it has been measured (the amber at more than 10, on a count since
-      // association, called 29 of 48 million frames a warning).
+      // The driver's failed sends, plain: no threshold for them has been
+      // measured (the amber at more than 10, on a count since association,
+      // called 29 of 48 million frames a warning).
       AirStat {
         width: parent.cell
-        label: "FRAMES LOST"
+        label: "FAILED SENDS"
         judged: false
         display: tab.failedWords(tab.station)
       }
@@ -568,10 +566,12 @@ Column {
     Text {
       textFormat: Text.PlainText
       width: parent.width
-      text: "Since this connection began. Retries mean a noisy channel; frames lost "
-        + "were sent, retried and never acknowledged; beacon loss means the router's "
-        + "heartbeat went missing."
-        + (tab.failedBare ? " This driver counts no frames sent, so frames lost is a bare count." : "")
+      text: (typeof tab.link === "object" && tab.link && typeof tab.link.retry_pct === "number"
+          ? "Retries: the share of sends retried over the last minute; many usually mean a "
+            + "busy or noisy channel. "
+          : "Retries: a count since this connection began, until a minute's share is read. ")
+        + "Failed sends and beacon loss: counts since this connection began. The Wi-Fi "
+        + "driver reported these sends failed; this is not internet packet loss."
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
       font.pixelSize: Style.font.caption

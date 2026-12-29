@@ -136,8 +136,24 @@ equal(Link({ ts: 100, ended_ts: 100 }), "", "link instant");
   equal(Fold.describe(away("the agent announced a stop and did not stop", 100, 100)), "The agent announced a stop and did not stop",
     "any other away sentence is the agent's own, as before");
   const evSrc = src.replace(/^\s*\/\/.*$/gm, "");
-  if (!/\.filter\(function \(e\) \{ return !Agent\.awayFolds\(e\) \}\)\.reverse\(\)/.test(evSrc))
-    throw new Error("the list does not leave the short absences out");
+  if (!/readonly property var events: allEvents\.filter\(function \(e\) \{ return !Agent\.awayFolds\(e\) \}\)/.test(evSrc)
+      || !/readonly property int foldedGaps: allEvents\.length - events\.length/.test(evSrc)
+      || !/readonly property var episodes: foldEvents\(allEvents\)/.test(evSrc))
+    throw new Error("the list does not leave the short absences out, count them, and fold over the whole list");
+  // Disruption, a 45 s gap nothing watched, disruption (newest first, as
+  // the tab lists them): two episodes, never one across the gap.
+  const dis = (ts) => ({ kind: "disruption", leg: "local", ts, ended_ts: ts + 5, detail: "The router stopped answering", severity: "warn" });
+  const across = Fold.foldEvents([dis(400), away("the agent was not running", 250, 295), dis(100)]);
+  equal(across.length, 2, "disruption, gap, disruption: two episodes");
+  equal(across.map((g) => g.count), [1, 1], "each its own");
+  equal(Fold.foldEvents([dis(400), dis(100)]).length, 1, "without the gap they fold as before");
+  equal(Fold.foldEvents([away("the agent was not running", 100, 145)]).length, 0, "a sole short gap: nothing listed");
+  const Empty = new Function(extract("emptyWords") + "\nreturn emptyWords;")();
+  equal(/quiet log is the good outcome/.test(Empty(1)), false, "a sole 45 s gap: never a quiet log");
+  equal(Empty(1), "Nothing listed. 1 short gap of under a minute, when nothing was measured, left out.", "said, quietly");
+  equal(Empty(0), "Nothing to report. A quiet log is the good outcome.", "nothing at all left out: quiet");
+  if (!/out \+= \(out \? " \\u00b7 " : ""\) \+ tab\.foldedGaps/.test(evSrc) || !/text: tab\.emptyWords\(tab\.foldedGaps\)/.test(evSrc))
+    throw new Error("the folded gaps are not counted beside the heading, or the empty list ignores them");
 }
 
 // The week's day names: a Repeater's delegate has no parent while it is

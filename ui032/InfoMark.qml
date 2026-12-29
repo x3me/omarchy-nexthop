@@ -25,7 +25,8 @@ Text {
   PanelToolTip {
     id: tipBox
     visible: hover.hovered && mark.tip !== ""
-    width: Math.min(implicitWidth, Style.space(360))
+    // Never wider than its bounds either, on a narrow panel.
+    width: Math.min(implicitWidth, Style.space(360), mark.bounds ? mark.bounds.width : Style.space(360))
     x: {
       var want = (mark.width - tipBox.width) / 2
       if (!mark.bounds || !tipBox.visible) return want

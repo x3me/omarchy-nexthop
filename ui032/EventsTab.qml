@@ -53,11 +53,14 @@ Column {
 
   // Newest first. The agent lists a window's events oldest first, at most
   // the newest 1,000, and counts the older ones it left out.
-  // The agent's own short absences (a restart of its program under a
-  // minute, as every shell restart is) are left out: agent.js awayFolds.
-  readonly property var events: panel.eventsData && Agent.isList(panel.eventsData.events)
-    ? Array.prototype.slice.call(panel.eventsData.events).filter(function (e) { return !Agent.awayFolds(e) }).reverse()
-    : []
+  // The agent's own short absences (a stop or a gap of its program under a
+  // minute, as every shell restart's is) are not listed (agent.js
+  // awayFolds), but counted quietly beside the heading, and an episode
+  // never folds across one: nothing was watched in it.
+  readonly property var allEvents: panel.eventsData && Agent.isList(panel.eventsData.events)
+    ? Array.prototype.slice.call(panel.eventsData.events).reverse() : []
+  readonly property var events: allEvents.filter(function (e) { return !Agent.awayFolds(e) })
+  readonly property int foldedGaps: allEvents.length - events.length
   readonly property int leftOut: panel.eventsData && typeof panel.eventsData.left_out === "number"
     ? panel.eventsData.left_out : 0
 
@@ -70,7 +73,7 @@ Column {
   // tool. Nothing is discarded — the count of what is not shown is stated.
   readonly property int maxRows: 12
 
-  readonly property var episodes: foldEvents(events)
+  readonly property var episodes: foldEvents(allEvents)
   readonly property var shownEpisodes: episodes.slice(0, maxRows)
   readonly property int hiddenEvents: {
     var n = tab.leftOut
@@ -89,10 +92,14 @@ Column {
 
   function foldEvents(list) {
     var out = []
+    var cut = false
     for (var i = 0; i < list.length; i++) {
       var e = list[i]
+      // A short absence is not listed, and ends the episode before it.
+      if (Agent.awayFolds(e)) { cut = true; continue }
       var k = Agent.linkKind(e)
-      var g = out.length ? out[out.length - 1] : null
+      var g = out.length && !cut ? out[out.length - 1] : null
+      cut = false
       if (g && g.kind === k && groupable(k)
           && (g.oldestTs - e.ts) <= episodeGapS) {
         g.count += 1
@@ -178,6 +185,15 @@ Column {
     return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
   }
 
+
+  // The list with nothing in it: quiet only when nothing at all was left
+  // out; a gap, however short, was a time nothing was watched.
+  function emptyWords(folded) {
+    if (folded > 0)
+      return "Nothing listed. " + folded + (folded === 1 ? " short gap" : " short gaps")
+        + " of under a minute, when nothing was measured, left out."
+    return "Nothing to report. A quiet log is the good outcome."
+  }
 
   function describe(e) {
     // The leg an outage is charged to, said the way this panel always said
@@ -341,7 +357,11 @@ Column {
       anchors.right: parent.right
       text: {
         var n = tab.events.length + tab.leftOut
-        return n === 0 ? "" : n + (n === 1 ? " event" : " events")
+        var out = n === 0 ? "" : n + (n === 1 ? " event" : " events")
+        if (tab.foldedGaps > 0)
+          out += (out ? " \u00b7 " : "") + tab.foldedGaps
+            + (tab.foldedGaps === 1 ? " short gap not listed" : " short gaps not listed")
+        return out
       }
       color: tab.panel.dim
       font.family: tab.panel.fontFamily
@@ -352,7 +372,7 @@ Column {
   Text {
     textFormat: Text.PlainText
     visible: tab.events.length === 0
-    text: "Nothing to report. A quiet log is the good outcome."
+    text: tab.emptyWords(tab.foldedGaps)
     color: tab.panel.dim
     font.family: tab.panel.fontFamily
     font.pixelSize: Style.font.bodySmall

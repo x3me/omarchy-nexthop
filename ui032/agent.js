@@ -175,6 +175,14 @@ function netState(live, stale) {
     return typeof s === "string" && s.length ? s : "unknown";
 }
 
+/** The state the bar and the header show: while the index is still
+ *  "measuring…" (BarWidget's measuring), the one state the index alone
+ *  makes, "degraded" (an index under 70), is not shown, since that index
+ *  rests on a window still filling; every real fault the agent states is. */
+function shownState(state, measuring) {
+    return measuring === true && state === "degraded" ? "online" : state;
+}
+
 /** Down states: the bar turns urgent and counts how long. */
 function isDown(state) {
     return state === "local-down" || state === "wan-down"
@@ -519,7 +527,12 @@ function speedAnswer(text) {
         var r = SPEED_RESULTS.indexOf(o.result) >= 0 ? o.result : "error";
         var said = typeof o.said === "string" ? o.said : "";
         var ok = o.check && typeof o.check === "object" && typeof o.check.ok === "boolean" ? o.check.ok : null;
-        return { result: r, said: said.length > 400 ? "" : said, checkOk: ok };
+        // The request's own time, to the second (RunOut's asked_at, ISO
+        // 8601 with this computer's offset): what identifies it later in
+        // live.speed's `asked` and `outcome.asked`.
+        var at = typeof o.asked_at === "string" ? Date.parse(o.asked_at) : NaN;
+        return { result: r, said: said.length > 400 ? "" : said, checkOk: ok,
+                 askedAt: isFinite(at) ? Math.floor(at / 1000) : null };
     }
     return null;
 }
@@ -717,19 +730,15 @@ function modulesLine(d) {
 
 // ---- 0.3.2: plain figures and words ------------------------------------------------
 
-/** The Wi-Fi's frames given up on, as a share of those sent since this
- *  connection began (the station's `tx_failed` of `tx_packets`: frames the
- *  radio sent, retried and never had acknowledged). { display, share }:
- *  "0 %", "< 0.01 %", "0.4 %"; the bare count where the driver gives no
- *  frames-sent figure (share null); "--" with no counter. */
-function lostWords(st) {
-    if (!st || typeof st.tx_failed !== "number" || st.tx_failed < 0) return { display: "--", share: null };
-    if (typeof st.tx_packets !== "number" || st.tx_packets <= 0)
-        return { display: String(st.tx_failed), share: null };
-    var pct = 100 * st.tx_failed / st.tx_packets;
-    if (st.tx_failed === 0) return { display: "0 %", share: 0 };
-    if (pct < 0.01) return { display: "< 0.01 %", share: pct };
-    return { display: (pct < 1 ? pct.toFixed(2) : pct < 10 ? pct.toFixed(1) : String(Math.round(pct))) + " %", share: pct };
+/** The Wi-Fi driver's count of failed sends since this connection began
+ *  (the station's `tx_failed`): sends the driver gave up on after its
+ *  retries, with no acknowledgement. A count, never a share: the kernel
+ *  counts failures per MPDU and frames sent per MSDU and MMPDU, so the one
+ *  is no part of the other, and a missing acknowledgement does not prove
+ *  the data was lost. "--" with no counter, which is not zero. */
+function failedSends(st) {
+    if (!st || typeof st.tx_failed !== "number" || !isFinite(st.tx_failed) || st.tx_failed < 0) return "--";
+    return String(Math.round(st.tx_failed));
 }
 
 // The agent's own sentences for a time it was not measuring (an `away`
@@ -767,9 +776,11 @@ function awayWords(e, who) {
 
 /** The agent has scored a minute lately: a row of `query --window 1h
  *  --resolution minute` with `index_minutes` of 1 or more (the index the
- *  agent stored as that minute closed). Until it has, its live index rests
- *  on a window still filling (a first install, or the agent back after
- *  more than an hour away), and the bar and the header say "measuring…".
+ *  agent stored as that minute closed). It is a sign about a first start,
+ *  not proof of what the live index rests on: with no scored minute in the
+ *  hour (a first install, or the agent back after more than an hour away)
+ *  the bar and the header say "measuring…" until one appears, or the looks
+ *  give up (SCORED_LOOKS), whichever comes first.
  *  true too for an agent that keeps no index per minute (before 0.1.97:
  *  hasIndex), which cannot say, so nothing is held back there. */
 function scoredMinute(doc) {
@@ -784,28 +795,84 @@ function scoredMinute(doc) {
 var SCORED_LOOK_MS = 15000;
 var SCORED_LOOKS = 10;
 
+// The looks at the history, one panel's state: { known (a scored minute
+// found, or given up: the index is shown), looks (made under this
+// source), running (a look's process is still alive, maybe of an older
+// source), runGen, want (an index is waiting to be shown) }.
+function scoredState() {
+    return { known: false, looks: 0, running: false, runGen: -1, want: false };
+}
+/** An index is there to show, under source `gen`: "look" (start one),
+ *  "none" (shown already, or a look still running: its end looks again
+ *  if this source still waits). */
+function scoredAsk(s, gen) {
+    if (s.known) return "none";
+    s.want = true;
+    if (s.running) return "none";
+    s.looks += 1; s.running = true; s.runGen = gen;
+    return "look";
+}
+/** A look ended. `q`: { gen (the look's), nowGen, code, doc (parsed, or
+ *  null), started (false: its process never started) }. "show" (the index
+ *  is shown from now on), "retry" (again in SCORED_LOOK_MS), "look" (it
+ *  was an older source's: look now for this one) or "none". */
+function scoredEnded(s, q) {
+    s.running = false;
+    if (q.gen !== q.nowGen) return s.want && !s.known ? "look" : "none";
+    if (s.known) return "none";
+    if (q.started === false || q.code !== 0 || !q.doc || scoredMinute(q.doc) || s.looks >= SCORED_LOOKS) {
+        s.known = true;
+        return "show";
+    }
+    return "retry";
+}
+/** A new source: nothing known; a look still running keeps its slot. */
+function scoredReset(s) {
+    s.known = false; s.looks = 0; s.want = false;
+}
+
+/** What live.speed says of the bar's request once the call's answer said
+ *  it still waited or ran: by its own time, the answer's `asked_at` to the
+ *  second (`askedAt`), never by whatever check comes next. "pending"
+ *  (still asked), "ok" or "failed" (its own outcome), "replaced" (another
+ *  request in its place: an agent restarted and asked by someone else) or
+ *  "missing" (neither: lost, as across a restart). */
+function barAskSeen(askedAt, speed) {
+    if (typeof askedAt !== "number" || !isFinite(askedAt)) return "missing";
+    var same = function (t) { return typeof t === "number" && Math.floor(t) === askedAt; };
+    if (speed && same(speed.asked)) return "pending";
+    var o = speed ? speed.outcome : null;
+    if (o && same(o.asked)) return o.result === "ok" ? "ok" : "failed";
+    if (speed && typeof speed.asked === "number") return "replaced";
+    return "missing";
+}
+
 /** The mark the bar shows for a speed check its middle click started (no
- *  panel opens for it): "running", "done", "failed" or "". `ask`: { on (a
- *  check of the bar's was asked), answer (the call's result once it ended,
- *  agent.js speedAnswer's, else ""), checkOk (the reused check's ok) };
- *  `speed`: live.speed. An answer that came while the check still ran is
- *  settled by the agent's own outcome. */
+ *  panel opens for it): "running", "done", "reused", "failed" or "". `ask`:
+ *  { on (a check of the bar's was asked), answer (the call's result once it
+ *  ended, agent.js speedAnswer's, else ""), checkOk (the reused check's
+ *  ok), askedAt (the request's time, from the answer) }; `speed`:
+ *  live.speed. An answer that came while the check still waited or ran is
+ *  settled only by that request's own outcome (barAskSeen); replaced, it is
+ *  no longer known and shows nothing (Panel also clears one missing for
+ *  BAR_LOST_MS). Never asked again. */
 function barMarkOf(ask, speed) {
     if (!ask || !ask.on) return "";
     var a = String(ask.answer || "");
     if (a === "") return "running";
     if (a === "measured") return "done";
-    if (a === "recent") return ask.checkOk === false ? "failed" : "done";
+    if (a === "recent") return ask.checkOk === false ? "failed" : "reused";
     if (a === "running" || a === "waiting") {
-        if (speed && (speed.running === true || speed.asked)) return "running";
-        var o = speed ? speed.outcome : null;
-        if (o && o.result === "ok") return "done";
-        if (o && typeof o.result === "string") return "failed";
+        var seen = barAskSeen(ask.askedAt, speed);
+        if (seen === "ok") return "done";
+        if (seen === "failed") return "failed";
+        if (seen === "replaced") return "";
         return "running";
     }
     return "failed";
 }
 var BAR_MARK_MS = 10000;
+var BAR_LOST_MS = 15000;
 
 /** A check's figure for its bar: Mbps, whole above 10, one decimal below;
  *  "" with none. */

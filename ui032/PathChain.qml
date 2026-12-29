@@ -101,8 +101,9 @@ Item {
   function benchTip() {
     var lines = []
     // Your address out there, masked, behind the (i): never on the face,
-    // where a screenshot of the Overview would carry it.
-    if (wanIp && wanIp.address) lines.push("Your address: " + maskedIp(wanIp))
+    // where a screenshot of the Overview would carry it, and masked here
+    // even while the detail is open (which says it whole, once).
+    if (wanIp && wanIp.address) lines.push("Your address: " + maskIp(wanIp))
     for (var i = 0; i < seated.length; i++) {
       var ins = seated[i]
       lines.push(ins.kind + " \u00b7 " + ins.target
@@ -193,10 +194,9 @@ Item {
     return out
   }
 
-  function maskedIp(w) {
+  function maskIp(w) {
     if (!w || !w.address) return ""
     var full = String(w.address)
-    if (revealIp) return full
     if (w.family === "ipv6")
       return full.split(":").slice(0, 2).join(":") + ":\u2026"
     return full.split(".").slice(0, 2).join(".") + ".\u2026"
@@ -482,7 +482,8 @@ Item {
       PanelToolTip {
         id: inetTip
         visible: inetHover.hovered && inetNode.hasTip
-        width: Math.min(implicitWidth, Style.space(360))
+        width: Math.min(implicitWidth, Style.space(360),
+                        root.panel && root.panel.contentArea ? root.panel.contentArea.width : Style.space(360))
         // Inside the panel's content (InfoMark says why).
         x: {
           var want = (inetNode.width - inetTip.width) / 2

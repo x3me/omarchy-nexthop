@@ -393,58 +393,68 @@ BarWidget {
 
   // ---- derived -------------------------------------------------------------
   readonly property string displayMode: setting("displayMode", "Index")
-  readonly property string netState: Agent.netState(live, stale)
-  readonly property var rawIndex: netState !== "no-agent" && typeof live.index === "number"
+  // The agent's state, then the one the bar and the panel show: while the
+  // index is "measuring…" its own "degraded" (an index under 70 on a window
+  // still filling) is not shown; every real fault is (agent.js shownState).
+  readonly property string liveState: Agent.netState(live, stale)
+  readonly property var rawIndex: liveState !== "no-agent" && typeof live.index === "number"
     ? live.index : null
+  readonly property string netState: Agent.shownState(liveState, measuring)
   // The index is shown once the agent has scored a minute lately (agent.js
-  // scoredMinute); until then "measuring…", and the gauge's colour and
-  // glyph stay neutral rather than jump with a window still filling (100,
-  // 86, 100 in a first install's first minute).
+  // scoredMinute), or the looks gave up; until then "measuring…", and the
+  // gauge's colour and glyph stay neutral rather than jump with a window
+  // still filling (100, 86, 100 in a first install's first minute).
   readonly property bool measuring: rawIndex !== null && !scoredKnown
   readonly property var index: measuring ? null : rawIndex
 
   // ---- has the agent scored a minute? ----------------------------------------------
   // Asked of the agent's history (`query --window 1h --resolution minute`)
-  // once a source's reading begins, and again every SCORED_LOOK_MS while it
-  // has not, at most SCORED_LOOKS times; an answer that cannot be read, or
-  // the last look, shows the index, as before 0.3.2. Per source: a new
-  // source asks again.
+  // once a source's index appears, and again every SCORED_LOOK_MS while it
+  // has not, at most SCORED_LOOKS times; an answer that cannot be read, a
+  // look whose process never started, or the last look, shows the index,
+  // as before 0.3.2. Per source: a new source asks again, and a look of the
+  // source before, still exiting, looks again for this one as it ends
+  // (agent.js scoredAsk, scoredEnded, scoredReset).
+  property var scoredGate: Agent.scoredState()
   property bool scoredKnown: false
-  property int scoredLooks: 0
   function resetScored() {
+    Agent.scoredReset(root.scoredGate)
     root.scoredKnown = false
-    root.scoredLooks = 0
     scoredRetry.stop()
     if (scoredLook.running) scoredLook.running = false
   }
   function lookForScored() {
-    if (root.scoredKnown || scoredLook.running || root.source === "") return
-    root.scoredLooks += 1
+    if (root.rawIndex === null || root.source === "") return
+    if (Agent.scoredAsk(root.scoredGate, root.readGen) !== "look") return
     scoredLook.gen = root.readGen
     scoredLook.out = ""
+    scoredLook.exitedSeen = false
     scoredLook.command = root.agentCommand(["query", "--v", "1", "--window", "1h", "--resolution", "minute"])
     scoredLook.running = true
   }
   onRawIndexChanged: if (root.rawIndex !== null && !root.scoredKnown && !scoredRetry.running) root.lookForScored()
   Timer { id: scoredRetry; interval: Agent.SCORED_LOOK_MS; onTriggered: root.lookForScored() }
+  function scoredLookEnded(code, started) {
+    var doc = started && code === 0 ? Agent.parseDoc(scoredLook.out) : null
+    scoredLook.out = ""
+    var act = Agent.scoredEnded(root.scoredGate, { gen: scoredLook.gen, nowGen: root.readGen,
+                                                   code: code, doc: doc, started: started })
+    if (act === "show") root.scoredKnown = true
+    else if (act === "retry") scoredRetry.restart()
+    else if (act === "look") root.lookForScored()
+  }
   Process {
     id: scoredLook
     property int gen: -1
     property string out: ""
+    property bool exitedSeen: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: scoredLook.out = text
     }
-    onExited: function (code, status) {
-      if (scoredLook.gen !== root.readGen) return
-      var doc = code === 0 ? Agent.parseDoc(scoredLook.out) : null
-      scoredLook.out = ""
-      if (!doc || Agent.scoredMinute(doc) || root.scoredLooks >= Agent.SCORED_LOOKS) {
-        root.scoredKnown = true
-        return
-      }
-      scoredRetry.restart()
-    }
+    onExited: function (code, status) { scoredLook.exitedSeen = true; root.scoredLookEnded(code, true) }
+    // A process that never started has no exit (Quickshell).
+    onRunningChanged: if (!running && !scoredLook.exitedSeen) root.scoredLookEnded(-1, false)
   }
   // `typical_ms`, not `now_ms`: the same p75 fold, but withheld when the
   // whole window was lost, where `now_ms` keeps the anchor Responsiveness
@@ -533,7 +543,7 @@ BarWidget {
   readonly property string checkMark: panelLoader.item ? String(panelLoader.item.barMark || "") : ""
   readonly property string checkGlyph: {
     if (checkMark === "running") return "󰔟"   // nf-md-timer_sand
-    if (checkMark === "done") return "󰄬"   // nf-md-check
+    if (checkMark === "done" || checkMark === "reused") return "󰄬"   // nf-md-check
     if (checkMark === "failed") return "󰀦"   // nf-md-alert
     return ""
   }
@@ -674,6 +684,8 @@ BarWidget {
       if (l.vpn) parts.push("via VPN " + l.vpn.iface)
       if (root.checkMark === "running") parts.push("Speed check running")
       else if (root.checkMark === "done") parts.push("Speed check done")
+      else if (root.checkMark === "reused")
+        parts.push("No new check: a recent one was reused; it may be from another connection")
       else if (root.checkMark === "failed") parts.push("Speed check failed: the panel says why")
       return parts.filter(function(p) { return p && p.length }).join("\n")
     }

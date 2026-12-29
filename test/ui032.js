@@ -3,7 +3,7 @@
 // runs here on made-up readings; the QML is held to its wiring.
 //   1. Latency: the probe counts and the path floor behind (i) marks.
 //   2. Speed: "Speed checks", each check's bars carrying their figures.
-//   3. Wi-Fi: frames lost as a plain share, named for what it counts.
+//   3. Wi-Fi: the driver's failed sends, a count, named for what it is.
 //   4. Events: the agent's own short absences fold (test/events_fold.js).
 //   5. Overview: the public address behind the Internet node's (i).
 //   6. The index: "measuring…" until the agent has scored a minute.
@@ -12,8 +12,9 @@
 //      or failed.
 
 const UI = require("./ui");
-const A = new Function(UI.read("agent.js") + "\nreturn { lostWords, scoredMinute, barMarkOf, mbpsFigure,"
-  + " SCORED_LOOK_MS, SCORED_LOOKS, BAR_MARK_MS };")();
+const A = new Function(UI.read("agent.js") + "\nreturn { failedSends, scoredMinute, barMarkOf, barAskSeen, mbpsFigure,"
+  + " shownState, netState, scoredState, scoredAsk, scoredEnded, scoredReset, speedAnswer,"
+  + " SCORED_LOOK_MS, SCORED_LOOKS, BAR_MARK_MS, BAR_LOST_MS };")();
 
 let checks = 0;
 const problems = [];
@@ -29,8 +30,9 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   check(/text: "INTERNET PROBES"\n/.test(lat) && !/SCORED|STANDBY|QUARANTINED/.test(lat),
     "the probes' heading is plain; no SCORED, STANDBY or QUARANTINED on the face");
   check(/InfoMark \{\s*objectName: "probes-info"[\s\S]{0,200}?tip: tab\.instrumentTip/.test(lat)
-    && /parts\.push\(quarantined \+ " set aside for losses"\)/.test(lat),
-    "the counts are behind the heading's (i), in words");
+    && /parts\.push\(quarantined \+ " set aside for changing places too often"\)/.test(lat),
+    "the counts are behind the heading's (i), in words: quarantine is for changing seats too often, not loss");
+  check(!/poison|set aside for losses/.test(lat), "no claim the merge does not make: two seated probes' losses are averaged");
   check(!/"path floor"/.test(lat) && /InfoMark \{\s*objectName: "queue-info"[\s\S]{0,400}?tab\.sockets\.floor_p50_ms/.test(lat),
     "the path floor is behind queueing's (i), not a row of its own");
   check(!/Two instruments feed the score at a time/.test(lat), "the bench's paragraph moved into the (i)");
@@ -53,6 +55,13 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   }
   check(/return Math\.max\(-at\.x, Math\.min\(b\.width - at\.x - inetTip\.width, want\)\)/.test(code("PathChain.qml")),
     "the Internet node's tooltip too");
+  check(/width: Math\.min\(implicitWidth, Style\.space\(360\), mark\.bounds \? mark\.bounds\.width : Style\.space\(360\)\)/.test(im)
+    && /root\.panel && root\.panel\.contentArea \? root\.panel\.contentArea\.width : Style\.space\(360\)/.test(code("PathChain.qml")),
+    "and never wider than the panel, on a narrow one");
+  const sp = code("SpeedTab.qml");
+  check(/id: barTip[\s\S]{0,400}?tab\.panel\.contentArea \? tab\.panel\.contentArea\.width : Style\.space\(360\)/.test(sp)
+    && /return Math\.max\(-at\.x, Math\.min\(b\.width - at\.x - barTip\.width, want\)\)/.test(sp),
+    "the Speed pair's hover is kept inside the panel too");
 }
 
 // ---- 2. Speed -------------------------------------------------------------------------------
@@ -68,28 +77,31 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
     "each figure sits on its bar, with room kept above the tallest");
   check(/visible: barSlot\.downFig !== "" && barSlot\.downFits/.test(sp) && /visible: barSlot\.upFig !== "" && barSlot\.bothFit/.test(sp),
     "a figure that does not fit its slot is not drawn over its neighbour");
-  check(/PanelToolTip \{\s*visible: barHover\.hovered/.test(sp), "and the pair's hover says both, with its time");
+  check(/PanelToolTip \{\s*id: barTip\s*visible: barHover\.hovered/.test(sp), "and the pair's hover says both, with its time");
   check(A.mbpsFigure(195.24) === "195" && A.mbpsFigure(9.94) === "9.9" && A.mbpsFigure(0) === "0"
     && A.mbpsFigure(null) === "" && A.mbpsFigure(-1) === "" && A.mbpsFigure(NaN) === "", "figures: whole above 10, one decimal below, none for nothing");
 }
 
 // ---- 3. Wi-Fi -------------------------------------------------------------------------------
 {
-  const L = A.lostWords;
-  check(L({ tx_failed: 0, tx_packets: 547000 }).display === "0 %", "none lost: 0 %");
-  check(L({ tx_failed: 29, tx_packets: 48e6 }).display === "< 0.01 %", "29 of 48 million: under a hundredth of a percent");
-  check(L({ tx_failed: 2, tx_packets: 500 }).display === "0.40 %", "2 of 500: 0.40 %", L({ tx_failed: 2, tx_packets: 500 }));
-  check(L({ tx_failed: 25, tx_packets: 500 }).display === "5.0 %" && L({ tx_failed: 300, tx_packets: 1000 }).display === "30 %",
-    "larger shares, fewer decimals");
-  check(L({ tx_failed: 29 }).display === "29" && L({ tx_failed: 29, tx_packets: 0 }).share === null,
-    "no frames-sent figure: the bare count, no share");
-  check(L(null).display === "--" && L({ tx_failed: null }).display === "--" && L({ tx_failed: -1, tx_packets: 5 }).display === "--",
-    "no counter: --");
+  const F = A.failedSends;
+  check(F({ tx_failed: 0, tx_packets: 547000 }) === "0", "none failed: 0, a count");
+  check(F({ tx_failed: 29, tx_packets: 48e6 }) === "29", "29 failed: 29, never a share of frames sent");
+  check(F({ tx_failed: 900, tx_packets: 500 }) === "900", "more failures than frames counted sent (other units): still the count, never above 100 %");
+  check(F({ tx_failed: 29 }) === "29", "no frames-sent figure: the same count");
+  check(F(null) === "--" && F({}) === "--" && F({ tx_failed: null }) === "--" && F({ tx_failed: -1 }) === "--"
+    && F({ tx_failed: NaN }) === "--", "no counter is --, never 0");
   const wifi = code("WifiTab.qml");
-  check(/label: "FRAMES LOST"/.test(wifi) && !/TX FAILED/.test(wifi) && !/ of " \+ compactCount/.test(wifi)
-    && /function failedWords\(st\) \{ return Agent\.lostWords\(st\)\.display \}/.test(wifi),
-    "the tile is Frames lost, a share, never \"0 of 547 K\"");
-  check(/frames lost "\s*\+ "were sent, retried and never acknowledged/.test(wifi), "the note says what it counts");
+  check(/label: "FAILED SENDS"/.test(wifi) && !/FRAMES LOST|TX FAILED/.test(wifi)
+    && /function failedWords\(st\) \{ return Agent\.failedSends\(st\) \}/.test(wifi) && !/lostWords|%"\s*\}/.test(wifi.slice(wifi.indexOf("function failedWords"), wifi.indexOf("function failedWords") + 80)),
+    "the tile is Failed sends, the driver's count, never \"0 of 547 K\" nor a percentage");
+  check(/The Wi-Fi "\s*\+ "driver reported these sends failed; this is not internet packet loss\."/.test(wifi),
+    "the note says what the count is, and what it is not");
+  check(/"Retries: the share of sends retried over the last minute; many usually mean a "/.test(wifi)
+    && /"Retries: a count since this connection began, until a minute's share is read\. "/.test(wifi)
+    && /typeof tab\.link\.retry_pct === "number"/.test(wifi),
+    "the retry share is named as the last minute's, its fallback count as since the connection began");
+  check(!/Since this connection began\. Retries/.test(wifi), "no claim that the retry share is since the connection began");
   check(!/Behavior on|NumberAnimation|SequentialAnimation/.test(wifi),
     "nothing on the Wi-Fi tab animates: an ease every two seconds made it the costliest tab open");
 }
@@ -99,8 +111,9 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   const pc = code("PathChain.qml");
   check(/detail: hasTip \? "󰋽" : ""/.test(pc) && !/detail: \(root\.wanIp \? root\.maskedIp/.test(pc),
     "the Internet node's face shows only its (i)");
-  check(/if \(wanIp && wanIp\.address\) lines\.push\("Your address: " \+ maskedIp\(wanIp\)\)/.test(pc),
-    "the address, masked, is in the (i)'s tooltip");
+  check(/if \(wanIp && wanIp\.address\) lines\.push\("Your address: " \+ maskIp\(wanIp\)\)/.test(pc)
+    && !/function maskIp\(w\) \{[^}]*revealIp/.test(pc) && !/maskedIp/.test(pc),
+    "the address in the (i)'s tooltip is masked always, even with the detail open");
   check(/DetailRow \{ label: "ADDRESS"; value: root\.ipLine\(\) \}/.test(pc) && /readonly property bool revealIp: detailOpen/.test(pc),
     "the whole address still only in the detail a tap opens");
 }
@@ -123,10 +136,57 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   check(/if \(measuring\) return "measuring\\u2026"/.test(bar) && /root\.measuring \? "measuring\\u2026"/.test(bar),
     "the bar's figure and tooltip say measuring…");
   check(/scoredLook\.command = root\.agentCommand\(\["query", "--v", "1", "--window", "1h", "--resolution", "minute"\]\)/.test(bar)
-    && /if \(scoredLook\.gen !== root\.readGen\) return/.test(bar)
-    && /if \(!doc \|\| Agent\.scoredMinute\(doc\) \|\| root\.scoredLooks >= Agent\.SCORED_LOOKS\) \{\s*root\.scoredKnown = true/.test(bar)
-    && /scoredRetry\.restart\(\)/.test(bar) && /root\.resetScored\(\)/.test(bar),
-    "the agent's history is asked, under its source, again while not yet scored, and an unreadable answer shows the index");
+    && /if \(Agent\.scoredAsk\(root\.scoredGate, root\.readGen\) !== "look"\) return/.test(bar)
+    && /var act = Agent\.scoredEnded\(root\.scoredGate, \{ gen: scoredLook\.gen, nowGen: root\.readGen,/.test(bar)
+    && /if \(act === "show"\) root\.scoredKnown = true\s*else if \(act === "retry"\) scoredRetry\.restart\(\)\s*else if \(act === "look"\) root\.lookForScored\(\)/.test(bar)
+    && /Agent\.scoredReset\(root\.scoredGate\)/.test(bar),
+    "the looks run through the gate: asked under the source, again while unscored, again for a new source when an old look ends");
+  check(/onRunningChanged: if \(!running && !scoredLook\.exitedSeen\) root\.scoredLookEnded\(-1, false\)/.test(bar)
+    && /onExited: function \(code, status\) \{ scoredLook\.exitedSeen = true; root\.scoredLookEnded\(code, true\) \}/.test(bar),
+    "a look whose process never started ends too (Quickshell gives it no exit)");
+  // The gate, driven: a constant index across a source change, with the
+  // old look still exiting when the new reading arrives.
+  {
+    const g = A.scoredState();
+    const empty = { rows: [{ t: 1, index: null, index_minutes: 0 }] };
+    const scored = { rows: [{ t: 1, index: 100, index_minutes: 1 }] };
+    check(A.scoredAsk(g, 1) === "look" && A.scoredEnded(g, { gen: 1, nowGen: 1, code: 0, doc: empty, started: true }) === "retry",
+      "an unscored hour: looked again later");
+    check(A.scoredAsk(g, 1) === "look", "the retry looks");
+    A.scoredReset(g);                       // a new source while that look still runs
+    check(A.scoredAsk(g, 2) === "none" && g.want === true, "the new source's index (the same 100) waits for the old look's end");
+    check(A.scoredEnded(g, { gen: 1, nowGen: 2, code: 0, doc: scored, started: true }) === "look",
+      "the old look ends: its answer is the old source's, and a look for the new one starts");
+    check(A.scoredAsk(g, 2) === "look" && A.scoredEnded(g, { gen: 2, nowGen: 2, code: 0, doc: scored, started: true }) === "show",
+      "the new source's look finds a scored minute: the index shows, with no change of index needed");
+    const f = A.scoredState();
+    A.scoredAsk(f, 1);
+    check(A.scoredEnded(f, { gen: 1, nowGen: 1, code: -1, doc: null, started: false }) === "show" && f.running === false,
+      "a look that never started shows the index, and frees the slot");
+    const m = A.scoredState();
+    let act = "";
+    for (let i = 0; i < A.SCORED_LOOKS + 3 && act !== "show"; i++) {
+      if (A.scoredAsk(m, 1) !== "look") break;
+      act = A.scoredEnded(m, { gen: 1, nowGen: 1, code: 0, doc: empty, started: true });
+    }
+    check(act === "show" && m.looks === A.SCORED_LOOKS, "the looks give up after SCORED_LOOKS and show the index", m.looks);
+    const n = A.scoredState();
+    check(A.scoredReset(n) === undefined && A.scoredEnded(n, { gen: 1, nowGen: 2, code: 0, doc: scored, started: true }) === "none",
+      "an old look ending with nothing waiting starts nothing");
+  }
+  // A provisional low index is not a fault: its degraded is masked while
+  // measuring; every fault the agent states is not.
+  {
+    const live = (index, state, extra) => Object.assign({ v: 1, agent_version: "0.1.98", running: true, t: 1, state, index }, extra || {});
+    check(A.netState(live(65, "ok"), false) === "degraded" && A.shownState("degraded", true) === "online"
+      && A.shownState("degraded", false) === "degraded", "a provisional 65: not degraded while measuring, degraded after");
+    for (const st of ["local-down", "wan-down", "tunnel-down", "no-route", "captive", "dns-failing", "part-unreachable", "blocked", "paused"])
+      check(A.shownState(st, true) === st, `${st} while measuring: still said`);
+    check(/readonly property string netState: Agent\.shownState\(liveState, measuring\)/.test(bar)
+      && /readonly property var rawIndex: liveState !== "no-agent"/.test(bar), "the bar's state is the shown one; the index is the live one");
+  }
+  check(!/until the agent has scored its first\s+minute/.test(require("fs").readFileSync(require("path").join(UI.REPO, "README.md"), "utf8")),
+    "no promise of the first whole minute on every return");
   check(A.SCORED_LOOK_MS >= 10000 && A.SCORED_LOOKS >= 1 && A.SCORED_LOOKS * A.SCORED_LOOK_MS <= 300000,
     "the looks are few and spaced, and end within five minutes");
   const panel = code("Panel.qml");
@@ -168,28 +228,56 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   check(M({ on: false }, null) === "" && M(null, null) === "", "no check of the bar's: no mark");
   check(M({ on: true, answer: "" }, null) === "running", "asked, not answered: running");
   check(M({ on: true, answer: "measured" }, null) === "done", "measured: done");
-  check(M({ on: true, answer: "recent", checkOk: true }, null) === "done" && M({ on: true, answer: "recent", checkOk: false }, null) === "failed",
-    "a reused check: done, or failed when it had failed");
+  check(M({ on: true, answer: "recent", checkOk: true }, null) === "reused" && M({ on: true, answer: "recent", checkOk: false }, null) === "failed",
+    "a reused check: reused, never done, or failed when it had failed");
   for (const r of ["failed", "not-run", "not-taken", "error"])
     check(M({ on: true, answer: r }, null) === "failed", `${r}: failed`);
-  check(M({ on: true, answer: "running" }, { running: true }) === "running"
-    && M({ on: true, answer: "waiting" }, { running: false, asked: 1 }) === "running", "answered while it still runs: running");
-  check(M({ on: true, answer: "running" }, { running: false, asked: null, outcome: { result: "ok" } }) === "done"
-    && M({ on: true, answer: "running" }, { running: false, asked: null, outcome: { result: "failed" } }) === "failed",
-    "then the agent's own outcome settles it");
-  check(M({ on: true, answer: "waiting" }, { running: false, asked: null, outcome: null }) === "running", "no outcome yet: still running");
-  check(M({ on: true, answer: "running" }, { running: true, asked: null, outcome: { result: "ok" } }) === "running"
-    && M({ on: true, answer: "waiting" }, { running: false, asked: 5, outcome: { result: "failed" } }) === "running",
-    "running or asked again beats the outcome of the check before");
+  // An answer that came while the check still waited or ran: only its own
+  // request, by its time, settles it.
+  const T = 1798493791;
+  const mine = { on: true, answer: "waiting", checkOk: null, askedAt: T };
+  check(M(mine, { running: false, asked: T + 0.83, outcome: null }) === "running", "its request still asked: running");
+  check(M(mine, { running: true, asked: T + 0.83, outcome: { asked: T - 3600, result: "ok" } }) === "running",
+    "running, whatever the outcome of the check before");
+  check(M(mine, { running: false, asked: null, outcome: { asked: T + 0.83, result: "ok" } }) === "done", "its own outcome ok: done");
+  check(M(mine, { running: false, asked: null, outcome: { asked: T + 0.83, result: "failed" } }) === "failed", "its own outcome failed: failed");
+  // The outage, the restart and the other client: waited through an
+  // outage, the agent restarted and lost the request, someone else asked.
+  const seq = [
+    [{ running: false, asked: T + 0.83, waiting_for: "outage", outcome: null }, "pending", "running"],
+    [{ running: false, asked: null, outcome: null }, "missing", "running"],
+    [{ running: false, asked: T + 120.4, outcome: null }, "replaced", ""],
+    [{ running: false, asked: null, outcome: { asked: T + 120.4, result: "ok" } }, "missing", "running"],
+  ];
+  for (const [speed, seen, mark] of seq) {
+    check(A.barAskSeen(T, speed) === seen, `seen ${seen}`, A.barAskSeen(T, speed));
+    check(M(mine, speed) === mark, `mark ${JSON.stringify(mark)} when ${seen}`, M(mine, speed));
+  }
+  check(M(mine, { running: false, asked: null, outcome: { asked: T + 120.4, result: "ok" } }) !== "done",
+    "another client's success never turns the hourglass into a tick");
+  check(A.barAskSeen(null, { asked: T }) === "missing" && M({ on: true, answer: "running", askedAt: null }, { asked: T }) === "running",
+    "no request time known: never settled by someone else's check, only cleared");
+  const at = A.speedAnswer('{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\\"asked_at\\":\\"2026-12-29T00:36:31+02:00\\",\\"result\\":\\"waiting\\",\\"said\\":\\"x\\"}"}],"isError":false}}\n');
+  check(at && at.askedAt === Date.parse("2026-12-29T00:36:31+02:00") / 1000, "the answer's asked_at is read to the second", at);
+  check(A.BAR_LOST_MS >= 5000 && A.BAR_LOST_MS <= 60000, "gone from sight for a while before it is cleared");
   check(A.BAR_MARK_MS >= 3000 && A.BAR_MARK_MS <= 30000, "done or failed shows for a few seconds");
   const panel = code("Panel.qml");
   const bar = code("BarWidget.qml");
-  check(/if \(root\.speedGate\.fromBar && !root\.speedGate\.confirmed\)\s*root\.barAsk = \{ on: true, answer: "", checkOk: null \}/.test(panel),
+  check(/if \(root\.speedGate\.fromBar && !root\.speedGate\.confirmed\)\s*root\.barAsk = \{ on: true, answer: "", checkOk: null, askedAt: null \}/.test(panel),
     "marked only for the bar's one-press check, once its call is written");
-  check(/if \(root\.barAsk\.on && root\.barAsk\.answer === ""\)\s*root\.barAsk = said \? \{ on: true, answer: ans \? ans\.result : "error", checkOk: ans \? ans\.checkOk : null \}\s*: \{ on: false, answer: "", checkOk: null \}/.test(panel),
+  check(/if \(root\.barAsk\.on && root\.barAsk\.answer === ""\) \{\s*if \(said\) root\.barAsk = \{ on: true, answer: ans \? ans\.result : "error", checkOk: ans \? ans\.checkOk : null,\s*askedAt: ans \? ans\.askedAt : null \}\s*else root\.clearBarAsk\(\)/.test(panel),
     "its answer settles it; an abandoned call clears it");
-  check(/if \(barMark === "done" \|\| barMark === "failed"\) barMarkClear\.restart\(\)/.test(panel)
-    && /Timer \{ id: barMarkClear; interval: Agent\.BAR_MARK_MS;/.test(panel), "done or failed clears after a few seconds");
+  check(/if \(barMark === "done" \|\| barMark === "failed" \|\| barMark === "reused"\) barMarkClear\.restart\(\)/.test(panel)
+    && /Timer \{ id: barMarkClear; interval: Agent\.BAR_MARK_MS; onTriggered: root\.clearBarAsk\(\) \}/.test(panel),
+    "done, reused or failed clears after a few seconds");
+  check(/if \(barSeen === "replaced"\) \{ barLost\.stop\(\); root\.clearBarAsk\(\) \}\s*else if \(barSeen === "missing"\) barLost\.restart\(\)\s*else barLost\.stop\(\)/.test(panel)
+    && /Timer \{ id: barLost; interval: Agent\.BAR_LOST_MS; onTriggered: if \(root\.barSeen === "missing"\) root\.clearBarAsk\(\) \}/.test(panel)
+    && /Agent\.barAskSeen\(barAsk\.askedAt, speed\)/.test(panel),
+    "replaced clears at once, missing after BAR_LOST_MS, never a retry");
+  check(/askedAt: ans \? ans\.askedAt : null/.test(panel), "the request's time is kept from the answer");
+  check(/checkMark === "done" \|\| checkMark === "reused"/.test(bar)
+    && /parts\.push\("No new check: a recent one was reused; it may be from another connection"\)/.test(bar),
+    "the tooltip says reused apart from done");
   check(/readonly property string checkMark: panelLoader\.item \? String\(panelLoader\.item\.barMark \|\| ""\) : ""/.test(bar)
     && /value: button\.splitLabel \? root\.shownLabel : ""/.test(bar) && /text: root\.shownLabel/.test(bar),
     "the bar draws the mark in its label slot, sized with it");

@@ -285,7 +285,19 @@ Column {
 
           HoverHandler { id: barHover }
           PanelToolTip {
+            id: barTip
             visible: barHover.hovered
+            // Inside the panel's content, never past its edge (InfoMark
+            // says why).
+            width: Math.min(implicitWidth, Style.space(360),
+                            tab.panel.contentArea ? tab.panel.contentArea.width : Style.space(360))
+            x: {
+              var want = (barSlot.width - barTip.width) / 2
+              var b = tab.panel.contentArea
+              if (!b || !barTip.visible) return want
+              var at = barSlot.mapToItem(b, 0, 0)
+              return Math.max(-at.x, Math.min(b.width - at.x - barTip.width, want))
+            }
             text: (barSlot.downFig !== "" ? barSlot.downFig : "--") + " down \u00b7 "
               + (barSlot.upFig !== "" ? barSlot.upFig : "--") + " up Mbps \u00b7 "
               + Agent.hhmm(barSlot.modelData.ts)

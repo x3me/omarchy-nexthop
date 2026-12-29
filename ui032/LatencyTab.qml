@@ -89,7 +89,7 @@ Column {
   readonly property string instrumentTip: {
     var ins = panel.live && panel.live.instruments ? panel.live.instruments : []
     var why = "Two probes feed the score at a time, re-ranked every five minutes on loss "
-      + "and tail stability: one bad target cannot poison the number."
+      + "and tail stability."
     if (!ins.length) return "Not measured yet.\n\n" + why
     var scored = 0, quarantined = 0
     for (var i = 0; i < ins.length; i++) {
@@ -99,7 +99,7 @@ Column {
     var parts = [scored + " scored"]
     var standby = ins.length - scored - quarantined
     if (standby > 0) parts.push(standby + " on standby")
-    if (quarantined > 0) parts.push(quarantined + " set aside for losses")
+    if (quarantined > 0) parts.push(quarantined + " set aside for changing places too often")
     return parts.join(" \u00b7 ") + "\n\n" + why
   }
 

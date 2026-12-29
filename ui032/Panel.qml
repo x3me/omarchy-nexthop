@@ -129,7 +129,7 @@ Panel {
     // its answer never said (the agent runs a check it took either way), but
     // its slot kept until it has exited; nothing armed survives.
     Agent.speedReset(root.speedGate)
-    root.barAsk = { on: false, answer: "", checkOk: null }
+    root.clearBarAsk()
     if (speedAsk.running) speedAsk.running = false
     if (speedVerify.running) speedVerify.running = false
     root.meteredWanted = ""
@@ -711,13 +711,26 @@ Panel {
   // done or failed (agent.js barMarkOf, from the call's answer and
   // live.speed). Only a check the bar asked for, never one the panel's
   // button or the agent's schedule ran.
-  property var barAsk: ({ on: false, answer: "", checkOk: null })
+  property var barAsk: ({ on: false, answer: "", checkOk: null, askedAt: null })
   readonly property string barMark: Agent.barMarkOf(barAsk, speed)
+  function clearBarAsk() { root.barAsk = { on: false, answer: "", checkOk: null, askedAt: null } }
   onBarMarkChanged: {
-    if (barMark === "done" || barMark === "failed") barMarkClear.restart()
+    if (barMark === "done" || barMark === "failed" || barMark === "reused") barMarkClear.restart()
     else barMarkClear.stop()
   }
-  Timer { id: barMarkClear; interval: Agent.BAR_MARK_MS; onTriggered: root.barAsk = { on: false, answer: "", checkOk: null } }
+  Timer { id: barMarkClear; interval: Agent.BAR_MARK_MS; onTriggered: root.clearBarAsk() }
+  // An answer that came while the check still waited or ran: followed by
+  // its own request's time in live.speed (agent.js barAskSeen). Another
+  // request in its place clears the mark at once, one gone from sight for
+  // BAR_LOST_MS clears it too, as not known; nothing is asked again.
+  readonly property string barSeen: barAsk.on && (barAsk.answer === "running" || barAsk.answer === "waiting")
+    ? Agent.barAskSeen(barAsk.askedAt, speed) : ""
+  onBarSeenChanged: {
+    if (barSeen === "replaced") { barLost.stop(); root.clearBarAsk() }
+    else if (barSeen === "missing") barLost.restart()
+    else barLost.stop()
+  }
+  Timer { id: barLost; interval: Agent.BAR_LOST_MS; onTriggered: if (root.barSeen === "missing") root.clearBarAsk() }
 
   // The saved choice, from the source itself: `metered_checks off` or not.
   Process {
@@ -777,7 +790,7 @@ Panel {
       speedAsk.stdinEnabled = false
       // A check the bar's middle click asked for on one press: marked there.
       if (root.speedGate.fromBar && !root.speedGate.confirmed)
-        root.barAsk = { on: true, answer: "", checkOk: null }
+        root.barAsk = { on: true, answer: "", checkOk: null, askedAt: null }
     }
     onExited: function (code, status) {
       speedAsk.exitedSeen = true
@@ -790,9 +803,11 @@ Panel {
     var out = speedAsk.out
     speedAsk.out = ""
     var ans = failedToStart ? null : Agent.speedAnswer(out)
-    if (root.barAsk.on && root.barAsk.answer === "")
-      root.barAsk = said ? { on: true, answer: ans ? ans.result : "error", checkOk: ans ? ans.checkOk : null }
-        : { on: false, answer: "", checkOk: null }
+    if (root.barAsk.on && root.barAsk.answer === "") {
+      if (said) root.barAsk = { on: true, answer: ans ? ans.result : "error", checkOk: ans ? ans.checkOk : null,
+                                askedAt: ans ? ans.askedAt : null }
+      else root.clearBarAsk()
+    }
     if (said) {
       root.speedSaid = Agent.speedWords(ans)
       if (root.speedSaid !== "") speedSaidReset.restart()
