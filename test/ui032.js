@@ -51,7 +51,7 @@ const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "
   for (const f of UI.files.filter((x) => x.endsWith(".qml") && x !== "InfoMark.qml")) {
     const c = code(f);
     const marks = c.match(/InfoMark \{[^}]*\}/g) || [];
-    for (const m of marks) check(/bounds: tab\.panel\.contentArea/.test(m), `${f}: an (i) without its bounds`, m.slice(0, 60));
+    for (const m of marks) check(/bounds: (tab|card)\.panel\.contentArea/.test(m), `${f}: an (i) without its bounds`, m.slice(0, 60));
   }
   check(/return Math\.max\(-at\.x, Math\.min\(b\.width - at\.x - inetTip\.width, want\)\)/.test(code("PathChain.qml")),
     "the Internet node's tooltip too");

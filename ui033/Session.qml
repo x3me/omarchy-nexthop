@@ -59,13 +59,19 @@ Item {
   // This shell's own pid, the parent the engine is told to expect.
   readonly property var runArgs: Agent.engineRunArgs(Quickshell.processId)
   property real startedAt: 0
-  // The session's own install (sessionlogic's auto, agent.js autoNext):
-  // its state, its last outcome, the wait before the next try, and while
-  // it runs, the stage the script says.
+  // Installing the engine, this Service's alone (every bar only watches):
+  // the automatic run's state, outcome and next look (sessionlogic's auto,
+  // agent.js autoNext); whether an install runs and which kind; the stage
+  // the script says; the last press's outcome; and a count of finished
+  // installs, for the bars to read their versions and stream again.
   property string autoState: ""
   property string autoOutcome: ""
   property real autoAgain: -1
-  property string autoStage: ""
+  property bool installRunning: false
+  property bool installAuto: false
+  property string installStage: ""
+  property string pressOutcome: ""
+  property int installSeq: 0
 
   function publish() {
     root.source = root.st.source
@@ -77,6 +83,9 @@ Item {
     root.autoState = root.st.auto.state
     root.autoOutcome = root.st.auto.outcome
     root.autoAgain = root.st.auto.again
+    root.installRunning = !!root.st.install
+    root.installAuto = !!(root.st.install && root.st.install.auto)
+    root.pressOutcome = root.st.lastPress
   }
 
   function act(actions) {
@@ -90,8 +99,16 @@ Item {
       else if (a.do === "stop") { if (engine.running) engine.running = false }
       else if (a.do === "orphans") { if (!orphans.running) orphans.running = true }
       else if (a.do === "install") {
-        if (!installer.running) { root.autoStage = ""; installer.exitedSeen = false; installer.running = true }
+        if (!installer.running) {
+          root.installStage = ""
+          installer.exitedSeen = false
+          installer.command = a.auto ? ["sh", root.pluginDir + "/bin/install-engine", "auto"]
+                                     : ["sh", root.pluginDir + "/bin/install-engine"]
+          installer.running = true
+        }
       }
+      else if (a.do === "installLater") { installLater.interval = a.ms; installLater.restart() }
+      else if (a.do === "installCancel") installLater.stop()
       else if (a.do === "cancel") later.stop()
       else if (a.do === "later") { later.what = a.what; later.interval = a.ms; later.restart() }
       else if (a.do === "log") { if (root.supervise) console.info("nexthop: " + a.text) }
@@ -104,6 +121,8 @@ Item {
   function useEngine() { root.act(Logic.useEngine(root.st, Date.now())) }
   // After an install or an update, and Check again: the current version.
   function restartEngine() { root.act(Logic.restartEngine(root.st, Date.now())) }
+  // Install, Install again, Update engine: a press, through this Service.
+  function installEngine() { root.act(Logic.installEngine(root.st)) }
 
   // ---- the processes ----------------------------------------------------------
   Process {
@@ -146,17 +165,15 @@ Item {
     }
   }
 
-  // Installing the engine by itself: the same script as the press, with
-  // `auto` (no download on a phone's hotspot, a metered link or offline).
+  // bin/install-engine, automatic (`auto`) or a press's, one at a time.
   Process {
     id: installer
     property bool exitedSeen: false
-    command: ["sh", root.pluginDir + "/bin/install-engine", "auto"]
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function (line) {
         var stage = Agent.installStage(line)
-        if (stage !== "") root.autoStage = stage
+        if (stage !== "") root.installStage = stage
       }
     }
     onExited: function (code, status) { installer.exitedSeen = true; root.installEnded(Agent.installOutcome(code)) }
@@ -164,8 +181,14 @@ Item {
     onRunningChanged: if (!running && !installer.exitedSeen) root.installEnded("failed")
   }
   function installEnded(outcome) {
-    root.autoStage = ""
-    root.act(Logic.onInstalled(root.st, outcome, Date.now(), Agent.autoNext))
+    root.installStage = ""
+    root.act(Logic.onInstalled(root.st, outcome, Date.now(), Agent.autoNext, Agent.installFound))
+    root.installSeq += 1
+  }
+  Timer {
+    id: installLater
+    repeat: false
+    onTriggered: root.act(Logic.onTimer(root.st, "install", Date.now()))
   }
 
   Process {
@@ -202,6 +225,7 @@ Item {
   onSuperviseChanged: root.st.supervise = root.supervise
   Component.onDestruction: {
     later.stop()
+    installLater.stop()
     if (engine.running) engine.running = false
     if (installer.running) installer.running = false
   }

@@ -18,7 +18,7 @@ const names = [
   "bandCells", "SOURCES", "sourceName", "ENGINE_RUN_ARGS", "engineExit", "engineBackoff",
   "ENGINE_EXIT_LOCKED", "ENGINE_EXIT_YIELD", "waitingWords", "shellWord", "lockAnswer", "orphanFacts", "carryOver", "reportCopyable",
   "engineRunArgs", "flagRejected", "ENGINE_EXIT_PARENT", "EXIT_DAMAGED", "clipboardText", "carryDue", "oldEngineWords",
-  "engineStatus", "engineDamaged", "modulesLine",
+  "engineStatus", "engineDamaged", "modulesLine", "checksOffCarried",
 ];
 const A = new Function(src + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 
@@ -313,8 +313,11 @@ equal(["incompatible", "damaged", "parent-gone"].map((e) => A.waitingWords("not-
   equal(A.carryOver(legacy, Object.assign({}, none, { metered_checks: false }), "hopsense"), null,
         "HopSense set to off stays off: never written over");
   const w = A.carryOver(legacy, none, "engine");
-  equal(w, [["plan_down_mbps", 300], ["plan_up_mbps", 50]],
-        "engine: the plan only; 0.2's checks off carry no interval");
+  equal(w, [["plan_down_mbps", 300], ["plan_up_mbps", 50], ["check_interval_min", 1440]],
+        "engine: the plan, and 0.2's checks off carried as once a day, the engine's longest interval");
+  equal(A.checksOffCarried(w, legacy), true, "and the note says so");
+  equal(A.checksOffCarried([["check_interval_min", 1440]], { contentSpeed: true }), false,
+        "an interval of a day chosen with checks on is not called off");
   equal(w.some((x) => x[0] === "metered_checks"), false, "contentSpeed=false, meteredCare=false: no metered consent");
   equal(A.carryOver(Object.assign({}, legacy, { contentSpeed: true }), none, "engine").map((x) => x[0]),
         ["plan_down_mbps", "plan_up_mbps", "check_interval_min"], "checks on: the interval too");

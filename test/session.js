@@ -268,7 +268,9 @@ check(/^Session \{\s*supervise: true\s*\}$/.test(code("Service.qml").replace(/^i
 const bar = code("BarWidget.qml");
 check(!/Session \{/.test(bar) && /readonly property var session: root\.service\n/.test(bar),
   "the bar keeps no session of its own: the Service is the one owner");
-check(/root\.session\.restartEngine\(\)/.test(bar), "an install asks the Service to start the engine");
+check(/function installEngine\(\) \{\s*if \(root\.session && typeof root\.session\.installEngine === "function"\) root\.session\.installEngine\(\)/.test(bar)
+  && !/install-engine"\]/.test(bar) && /function installEngine\(\) \{ root\.act\(Logic\.installEngine\(root\.st\)\) \}/.test(session),
+  "a press to install goes to the Service, the one owner; the bar runs no install of its own");
 const panel = code("Panel.qml");
 // Every call names the source, and every reply carries the reset number.
 check(bar.includes('function agentCommand(args) { return ["sh", root.agentBin, root.source].concat(args) }'),
@@ -304,8 +306,20 @@ check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hos
   check(/\(card\.panel\.planCarried !== "" \? " · " \+ card\.panel\.planCarried : ""\)/.test(sw) && !/plan carried over/.test(sw),
     "the plan is said carried only in the panel's words for what its writes carried");
 }
-for (const f of UI.files.filter((x) => x.endsWith(".qml")))
-  check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(read(f)), `${f}: never offers to remove the engine's folders`);
+// The engine's folders: never a removal offered while it may run. The one
+// place they are named is the receipt's (i), which says to remove the
+// plugin first.
+for (const f of UI.files.filter((x) => x.endsWith(".qml"))) {
+  let t = read(f);
+  if (f === "SwitchCard.qml") {
+    const a = t.indexOf("readonly property string receiptTip:"), b = t.indexOf("\n  Item {", a);
+    const tip = t.slice(a, b);
+    check(a > 0 && /"Remove it: omarchy plugin remove io\.github\.x3me\.nexthop, then\\n"\s*\+ "rm -r ~\/\.local\/share\/nexthop-engine ~\/\.local\/state\/nexthop-engine"/.test(tip),
+      "the receipt names the folders only after removing the plugin");
+    t = t.slice(0, a) + t.slice(b);
+  }
+  check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(t), `${f}: never offers to remove the engine's folders`);
+}
 check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
   && /if \(!Agent\.reportCopyable\(code, reportRead\.out, root\.reportGen, root\.readGen\)\)/.test(panel)
   && (panel.match(/copyProc\.running = true/g) || []).length === 1,
@@ -349,7 +363,7 @@ check(/onEngineStateChanged: \{\s*if \(!root\.streamWithheld\(\)\) return\s*retr
 check(/var why = Agent\.exitStatus\(code, root\.source\)\n(?:\s*\/\/[^\n]*\n)*\s*if \(why === "damaged" && root\.streamGen === root\.readGen\) root\.streamDamaged = true\n\s*if \(root\.restarting\) \{/.test(bar)
   && /if \(why === "damaged" \|\| root\.streamWithheld\(\)\) return/.test(bar)
   && /function sourceReset\(\) \{\s*root\.streamDamaged = false/.test(bar)
-  && /if \(Agent\.installFound\(root\.installOutcome\) && root\.session\) \{\s*root\.streamDamaged = false/.test(bar)
+  && /if \(root\.autoState === "done" \|\| Agent\.installFound\(root\.installOutcome\)\) \{\s*root\.streamDamaged = false/.test(bar)
   && (bar.match(/root\.streamDamaged = /g) || []).length === 3
   && /onStreamArgsChanged: restartStream\(\)/.test(bar)
   && /function restartStream\(\) \{\s*if \(!stateStream\.running\) \{\s*retryStream\.stop\(\)\s*root\.startStream\(\)/.test(bar),
@@ -377,7 +391,7 @@ check(/visible: !card\.needsInstall && !card\.needsUpdate && !card\.yielded\s*la
 // The bar says a missing step beside its gauge, from the same words as the
 // panel's header; the panel's told line is the count; "Setup" still reaches
 // the tab now named Settings.
-check(/readonly property var stepWords: agentReady \? null : Agent\.waitingWords\(agentStatus, source, engineState\)/.test(bar)
+check(/readonly property var stepWords: agentReady \? null : Agent\.waitingWords\(agentStatus, source, engineState, autoState\)/.test(bar)
   && /if \(netState === "no-agent"\)\s*return root\.stepWords && root\.stepWords\.mark \? String\(root\.stepWords\.mark\) : ""/.test(bar)
   && /if \(root\.stepWords\) return root\.stepWords\.tip/.test(bar),
   "with nothing to read, the bar's mark and tooltip name the person's step");

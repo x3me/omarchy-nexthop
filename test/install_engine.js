@@ -101,7 +101,7 @@ case \${CURL_DO:-} in
 esac
 `);
 // The network as `auto` asks it: ip's default routes and NetworkManager's
-// connectivity and metered flag, each set per run; unset, a home Wi-Fi.
+// connectivity, each set per run; unset, a home Wi-Fi.
 stub("ip", `
 case "$*" in
   "-4 route show default") [ -n "\${FAKE_ROUTE4-default via 192.168.1.1 dev wlan0 proto dhcp}" ] && printf '%s\\n' "\${FAKE_ROUTE4-default via 192.168.1.1 dev wlan0 proto dhcp}" ;;
@@ -112,7 +112,7 @@ exit 0
 stub("nmcli", `
 echo "$*" > "$STUB_LOG/nmcli.args"
 [ "\${FAKE_NM:-}" = hang ] && exec sleep 30
-printf '%s\\n' "\${FAKE_NM:-full:no (guessed)}"
+printf '%s\\n' "\${FAKE_NM:-full}"
 `);
 stub("uname", `
 case "$1" in
@@ -703,59 +703,154 @@ for (const [rc, code, word] of [
     "agent: the engine's parent is bin/agent's caller (exec, no wrapper between)", r.stdout + " vs " + process.pid);
 }
 
-// ---- auto: never on a hotspot, a metered link or offline -------------------------------------------
+// ---- auto: what the session runs on its own -------------------------------------------------------
+// Counters, not strings: how many downloads each run made (curl's argument
+// log), and whether the engine was run for anything but --version.
 {
-  const auto = (env) => run(local, { args: ["auto"], env: Object.assign({ CURL_DO: "file:" + good.file }, env || {}) });
+  const downloads = (r) => (r.curlArgs === null ? 0 : 1);
+  const auto = (o) => run(local, Object.assign({ args: ["auto"] }, o || {},
+    { env: Object.assign({ CURL_DO: "file:" + good.file }, (o && o.env) || {}) }));
+  const claimed = (h) => fs.existsSync(path.join(eroot(h), ".auto-" + good.sum));
+  // A pristine computer: installed, by the one download.
   let r = auto();
   check(r.code === 0 && JSON.stringify(r.out) === JSON.stringify(["downloading", "checking", "installing", "done"])
-    && link(r.home, "current") === target(V, good.sum), "auto: a home Wi-Fi installs as a press does", describe(r));
-  const held = (label, env, code, word) => {
-    const x = auto(env);
-    check(x.code === code && last(x) === word && x.curlArgs === null && versionsIn(x.home).length === 0 && link(x.home, "current") === null,
-      `auto: ${label}: ${word}, nothing fetched`, describe(x));
+    && link(r.home, "current") === target(V, good.sum) && downloads(r) === 1 && r.ran === null,
+    "auto, pristine: one download, installed, run only to say its version", describe(r));
+  check(claimed(r.home), "auto: the download claimed before it ran");
+  // Its claim holds across a reload, a second shell, the next login: the
+  // same pin is never downloaded by itself again.
+  const h1 = r.home;
+  fs.rmSync(path.join(eroot(h1), "current"));
+  fs.rmSync(path.join(eroot(h1), "versions"), { recursive: true, force: true });
+  r = auto({ home: h1 });
+  check(r.code === 16 && last(r) === "tried" && downloads(r) === 0, "auto, the engine gone after its one download: tried, nothing fetched", describe(r));
+  r = run(local, { home: h1, env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 0 && downloads(r) === 1, "a press installs it again whatever auto tried", describe(r));
+  // A mismatch: refused, and no automatic try after it, ever.
+  r = auto({ env: { CURL_DO: "file:" + other.file } });
+  check(r.code === 6 && last(r) === "checksum-mismatch" && link(r.home, "current") === null && downloads(r) === 1,
+    "auto: a mismatch is refused, nothing changed", describe(r));
+  const again = auto({ home: r.home });
+  check(again.code === 16 && downloads(again) === 0, "auto after a mismatch: tried, never fetched again by itself", describe(again));
+  // A network failure counts too: the press's from then on.
+  r = auto({ env: { CURL_DO: "exit:7" } });
+  const after = auto({ home: r.home });
+  check(r.code === 5 && after.code === 16 && downloads(after) === 0, "auto after no-network: tried", describe(after));
+  // Offline: nothing fetched, nothing claimed; online later, the one download.
+  const off = (label, env) => {
+    const x = auto({ env });
+    check(x.code === 13 && last(x) === "offline" && downloads(x) === 0 && !claimed(x.home) && link(x.home, "current") === null,
+      `auto, ${label}: offline, nothing fetched or claimed`, describe(x));
     return x;
   };
-  held("NetworkManager says metered", { FAKE_NM: "full:yes" }, 13, "metered");
-  held("NetworkManager guesses metered", { FAKE_NM: "full:yes (guessed)" }, 13, "metered");
-  held("an iPhone's hotspot by its gateway", { FAKE_ROUTE4: "default via 172.20.10.1 dev wlan0" }, 13, "metered");
-  held("an iPhone's hotspot, the range's last address", { FAKE_ROUTE4: "default via 172.20.10.14 dev wlan0" }, 13, "metered");
-  held("an Android hotspot", { FAKE_ROUTE4: "default via 192.168.43.1 dev wlan0" }, 13, "metered");
-  held("an Android USB tether", { FAKE_ROUTE4: "default via 192.168.42.129 dev usb0" }, 13, "metered");
-  held("a Windows hotspot", { FAKE_ROUTE4: "default via 192.168.137.1 dev wlan0" }, 13, "metered");
-  held("no route at all", { FAKE_ROUTE4: "" }, 14, "offline");
-  held("NetworkManager: no internet", { FAKE_NM: "none:no" }, 14, "offline");
-  held("NetworkManager: a sign-in page", { FAKE_NM: "portal:no (guessed)" }, 14, "offline");
-  held("NetworkManager: limited", { FAKE_NM: "limited:no" }, 14, "offline");
-  r = auto({ FAKE_ROUTE4: "default via 172.20.10.16 dev wlan0" });
-  check(r.code === 0, "auto: 172.20.10.16 is past the iPhone range: installs", describe(r));
-  r = auto({ FAKE_ROUTE4: "", FAKE_ROUTE6: "default via fe80::1 dev wlan0 proto ra" });
-  check(r.code === 0, "auto: an IPv6-only route is a network: installs", describe(r));
-  r = auto({ FAKE_NM: "unknown:no (guessed)" });
-  check(r.code === 0, "auto: connectivity not checked (unknown) is no reason to hold back", describe(r));
-  r = auto({ FAKE_NM: "full:no" });
-  check(r.code === 0, "auto: metered no: installs", describe(r));
-  r = auto({ FAKE_NM: "hang" });
-  check(r.code === 0, "auto: a NetworkManager that hangs is no answer, bounded: installs", describe(r));
-  r = run(local, { args: ["auto"], env: { CURL_DO: "file:" + good.file, PATH: tools } });
-  check(r.code === 4, "auto: with neither ip nor nmcli on PATH (nor curl here), the guard holds nothing back", describe(r));
-  // The press is never held back by them.
-  r = run(local, { env: { CURL_DO: "file:" + good.file, FAKE_NM: "full:yes" } });
-  check(r.code === 0 && link(r.home, "current") === target(V, good.sum), "a press on a metered link installs: it is the person's", describe(r));
-  r = run(local, { env: { CURL_DO: "file:" + good.file, FAKE_ROUTE4: "default via 172.20.10.1 dev wlan0" } });
-  check(r.code === 0, "a press on a hotspot installs", describe(r));
-  // Already in place and current: auto changes nothing and asks nothing.
+  const o1 = off("no route at all", { FAKE_ROUTE4: "" });
+  off("NetworkManager: no internet", { FAKE_NM: "none" });
+  off("NetworkManager: a sign-in page", { FAKE_NM: "portal" });
+  off("NetworkManager: limited", { FAKE_NM: "limited" });
+  r = auto({ home: o1.home });
+  check(r.code === 0 && downloads(r) === 1, "auto, back online: the one download", describe(r));
+  for (const [label, env] of [["an IPv6-only route", { FAKE_ROUTE4: "", FAKE_ROUTE6: "default via fe80::1 dev wlan0 proto ra" }],
+                              ["connectivity not checked (unknown)", { FAKE_NM: "unknown" }],
+                              ["a NetworkManager that hangs, bounded", { FAKE_NM: "hang" }],
+                              ["a phone's hotspot (the clone came over it)", { FAKE_ROUTE4: "default via 172.20.10.1 dev wlan0" }]]) {
+    const x = auto({ env });
+    check(x.code === 0 && downloads(x) === 1, `auto, ${label}: installs`, describe(x));
+  }
+  check(!/METERED|metered/.test(SOURCE.slice(SOURCE.indexOf("net_guard() {"), SOURCE.indexOf("claim() {"))),
+    "auto holds back on no network only: no metered or hotspot rule of its own");
+  // Up to date: nothing asked of the network, nothing claimed.
   const h = home();
   run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
-  r = run(local, { home: h, args: ["auto"], env: { FAKE_NM: "full:yes" } });
-  check(r.code === 3 && last(r) === "up-to-date", "auto with the pinned build current: up to date, even on a metered link", describe(r));
-  // A mismatch from auto is the same refusal as a press's.
-  r = run(local, { args: ["auto"], env: { CURL_DO: "file:" + other.file } });
-  check(r.code === 6 && last(r) === "checksum-mismatch" && link(r.home, "current") === null, "auto: a mismatch is refused, nothing changed", describe(r));
+  r = auto({ home: h, env: { FAKE_ROUTE4: "" } });
+  check(r.code === 3 && last(r) === "up-to-date" && downloads(r) === 0 && !claimed(h),
+    "auto with the pinned build current: up to date, even offline, nothing claimed", describe(r));
+  // Damaged or half there: the press's.
+  const damaged = (label, before) => {
+    const x = auto({ before });
+    check(x.code === 14 && last(x) === "repair" && downloads(x) === 0 && !claimed(x.home), `auto, ${label}: repair, nothing fetched`, describe(x));
+  };
+  damaged("current a dangling link", (hh) => {
+    fs.mkdirSync(eroot(hh), { recursive: true });
+    fs.symlinkSync(target(V, good.sum), path.join(eroot(hh), "current"));
+  });
+  damaged("its bytes not the build its folder names", (hh) => {
+    const d = path.join(eroot(hh), "versions", `${V}-${good.sum}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(other.file, path.join(d, "nexthop-engine"));
+    fs.chmodSync(path.join(d, "nexthop-engine"), 0o755);
+    fs.symlinkSync(target(V, good.sum), path.join(eroot(hh), "current"));
+  });
+  damaged("not executable", (hh) => {
+    const d = path.join(eroot(hh), "versions", `${V}-${good.sum}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(good.file, path.join(d, "nexthop-engine"));
+    fs.chmodSync(path.join(d, "nexthop-engine"), 0o644);
+    fs.symlinkSync(target(V, good.sum), path.join(eroot(hh), "current"));
+  });
+  damaged("a version there but none current", (hh) => {
+    const d = path.join(eroot(hh), "versions", `0.1.97-${older.sum}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(older.file, path.join(d, "nexthop-engine"));
+  });
+  // An intact older build: updated by itself (the pin moved); a newer one,
+  // or the same version built otherwise, kept.
+  const ho = home();
+  run(localOlder, { home: ho, env: { CURL_DO: "file:" + older.file } });
+  r = auto({ home: ho });
+  check(r.code === 0 && downloads(r) === 1 && link(ho, "current") === target(V, good.sum) && link(ho, "previous") === target("0.1.97", older.sum),
+    "auto, an intact older build: updated, the older kept as previous", describe(r));
+  const hn = home();
+  run(local, { home: hn, env: { CURL_DO: "file:" + good.file } });
+  r = run(localOlder, { home: hn, args: ["auto"], env: { CURL_DO: "file:" + older.file } });
+  check(r.code === 15 && last(r) === "kept" && downloads(r) === 0 && link(hn, "current") === target(V, good.sum),
+    "auto pinned to an older build, a newer one current: kept, never a downgrade", describe(r));
+  const hs = home();
+  const localOther = pinnedTo(other.sum, goodArm.sum);
+  run(localOther, { home: hs, env: { CURL_DO: "file:" + other.file } });
+  r = auto({ home: hs });
+  check(r.code === 15 && downloads(r) === 0 && link(hs, "current") === target(V, other.sum),
+    "auto, the same version built otherwise: kept (a repin is the press's)", describe(r));
+  // Busy: another install holds the lock; nothing fetched, then the winner seen.
+  const hb = home();
+  fs.mkdirSync(eroot(hb), { recursive: true });
+  const holder = spawn(REAL.flock, [path.join(eroot(hb), ".lock"), REAL.sleep, "3"]);
+  spawnSync(REAL.sleep, ["0.5"]);
+  r = auto({ home: hb });
+  check(r.code === 12 && last(r) === "busy" && downloads(r) === 0 && !claimed(hb), "auto while another install runs: busy, nothing fetched or claimed", describe(r));
+  spawnSync(REAL.sleep, ["3"]);
+  holder.kill();
+  run(local, { home: hb, env: { CURL_DO: "file:" + good.file } });
+  r = auto({ home: hb });
+  check(r.code === 3 && downloads(r) === 0, "and after the winner installed it: up to date, no second download", describe(r));
+  // The press: never held back by auto's rules.
+  r = run(local, { env: { CURL_DO: "file:" + good.file, FAKE_ROUTE4: "" } });
+  check(r.code === 0, "a press with no route still tries (the person asked)", describe(r));
   const u = run(local, { args: ["auto", "x"] });
   check(u.code === 2 && last(u) === "usage", "auto takes nothing after it", describe(u));
-  check(/^\[ "\$mode" = auto \] && net_guard$/m.test(SOURCE), "the guard runs for auto alone");
-  const g = SOURCE.indexOf("[ \"$mode\" = auto ] && net_guard"), d = SOURCE.indexOf("say downloading");
-  check(g > 0 && d > g, "the guard comes before anything is fetched");
+  // Order in the script: the decision under the lock, the network and the
+  // claim right before the transfer.
+  const at = (x) => SOURCE.indexOf(x);
+  check(at("flock -n 9") > 0 && at('if [ "$mode" = auto ]; then') > at("flock -n 9")
+    && at("[ \"$mode\" = auto ] && { net_guard; claim; }") > at('if [ "$mode" = auto ]; then')
+    && at("say downloading") > at("[ \"$mode\" = auto ] && { net_guard; claim; }"),
+    "auto decides under the lock, then checks the network and claims, then downloads");
+}
+// Two automatic runs at once (two shells): one download between them.
+{
+  const h = home();
+  const logsA = fs.mkdtempSync(path.join(root, "logs-")), logsB = fs.mkdtempSync(path.join(root, "logs-"));
+  const env = (logs) => ({ PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"),
+    CURL_DO: "file:" + good.file });
+  const a = spawn(REAL.sh, [local, "auto"], { env: env(logsA) });
+  const b = spawn(REAL.sh, [local, "auto"], { env: env(logsB) });
+  let left = 2;
+  const codes = [];
+  const done = () => {
+    const n = [logsA, logsB].filter((l) => fs.existsSync(path.join(l, "curl.args"))).length;
+    check(n === 1, "two automatic runs at once: one download between them", "downloads " + n + ", exits " + codes.join(","));
+    check(link(h, "current") === target(V, good.sum), "and the engine installed");
+  };
+  for (const c of [a, b]) c.on("exit", (code) => { codes.push(code); if (--left === 0) done(); });
 }
 
 // ---- the panel's table is the script's ------------------------------------------------------------
@@ -772,7 +867,7 @@ for (const [rc, code, word] of [
     check(said[k] === A.INSTALL_EXITS[k], `table: agent.js's exit ${k} is one the script uses`);
   for (const s of A.INSTALL_STAGES) {
     check(new RegExp("say " + s + "\\b").test(SOURCE), `table: the script says the stage ${s}`);
-    check(A.installStage(s + "\n") === s && A.installStageWords(s).endsWith("…"), `table: ${s} has words`);
+    check(A.installStage(s + "\n") === s && A.installStageWords(s) !== "", `table: ${s} has words`);
   }
   check(A.installStage("done") === "" && A.installStage("x".repeat(9999)) === "", "table: a result is no stage");
   check(A.installOutcome(42) === "failed" && A.installOutcome(null) === "failed", "table: an unknown code is failed");
@@ -811,10 +906,13 @@ for (const [rc, code, word] of [
       if (/install-engine/.test(l) && !/objectName/.test(l) && !/^\s*\/\//.test(l)) refs.push(`${f}:${i + 1}: ${l.trim()}`);
     });
   }
-  check(calls.length >= 1 && calls.every((c) => /^AgentCard\.qml:\d+: onActivated:/.test(c)),
-    "press: only the card's buttons call it", JSON.stringify(calls));
+  // A press is the card's (calling the bar's installEngine, which hands it
+  // to the Service); the Service installs, the bar only asks the status.
+  check(calls.length >= 1 && calls.every((c) => /^AgentCard\.qml:\d+: onActivated:/.test(c)
+      || /^BarWidget\.qml:\d+: if \(root\.session && typeof root\.session\.installEngine === "function"\) root\.session\.installEngine\(\)/.test(c)),
+    "press: only the card's buttons call it, through the Service", JSON.stringify(calls));
   const installs = refs.filter((r) => !/"status"/.test(r));
-  check(installs.length === 1 && /^BarWidget\.qml:/.test(installs[0]), "press: one process installs", JSON.stringify(refs));
+  check(installs.length >= 1 && installs.every((r) => /^Session\.qml:/.test(r)), "press: the Service alone installs", JSON.stringify(refs));
   check(refs.filter((r) => /"status"/.test(r)).every((r) => /^BarWidget\.qml:/.test(r)), "press: status asked from the bar entry only");
   const card = UI.read("AgentCard.qml");
   check(/TapHandler \{\s*enabled: button\.active\s*onTapped: button\.activated\(\)/.test(card),

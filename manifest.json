@@ -5,7 +5,7 @@
   "version": "0.3.3",
   "author": "Extreme Labs",
   "license": "MIT",
-  "description": "Splits your Wi-Fi from your ISP, hop by hop. Latency, jitter and loss on both legs of your connection, with history, outage detection and speed tests, measured by HopSense's open-source agent on this computer.",
+  "description": "Splits your Wi-Fi from your ISP, hop by hop. Latency, jitter and loss on both legs of your connection, with history, outage detection and speed tests. Enabling Nexthop downloads its engine (about 10 MB) from hopsense.net and runs it as your user. No account; readings stay here.",
   "homepage": "https://github.com/x3me/omarchy-nexthop",
   "repository": "https://github.com/x3me/omarchy-nexthop",
   "keywords": [
@@ -37,7 +37,8 @@
       "switchTold": false,
       "settingsCarried": false,
       "defaultsFor": "",
-      "trayTold": false
+      "trayTold": false,
+      "installTold": false
     },
     "schema": [
       {
@@ -86,6 +87,13 @@
         "label": "Told HopSense's icon is hidden",
         "defaultValue": false,
         "description": "The plugin's own memory: the panel has said, once, that HopSense's own tray icon is hidden in Nexthop's name while this widget is on the bar. Written by the panel."
+      },
+      {
+        "key": "installTold",
+        "type": "boolean",
+        "label": "Told what the engine is",
+        "defaultValue": false,
+        "description": "The plugin's own memory: the panel has said, once, which engine runs, where it came from and how to turn it off or remove it. Written by the panel."
       }
     ]
   }

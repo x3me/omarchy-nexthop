@@ -1,11 +1,22 @@
 #!/bin/sh
 # Installs or updates Nexthop's engine for this user, and does nothing else:
-# with no arguments when a person presses "Install Nexthop's engine" or
-# "Update engine" in the panel; with `auto` when the plugin's session finds
-# no engine it can run (none installed, or one too old for its options) and
-# installs it by itself, which it does only off a phone's hotspot, off a
-# metered connection and with the internet up (below). `install-engine
-# status` says what is pinned and what is installed, and changes nothing.
+# with `auto` when the plugin's session starts with Nexthop enabled (since
+# 0.3.3: enabling the plugin is the consent, as a binary in the clone would
+# be), and with no arguments when a person presses "Install Nexthop's
+# engine", "Install engine again" or "Update engine" in the panel.
+# `install-engine status` says what is pinned and what is installed, and
+# changes nothing.
+#
+# `auto` acts only on what it is sure of, decided under the lock (so a
+# press or another shell that finished first is seen, never overwritten):
+# no engine at all (no `current`, no version folders) is installed; an
+# intact build older than the pin is updated; the pinned build current is
+# up to date; anything else is left for a press (damaged or half there:
+# `repair`; intact but newer, or the same version built otherwise:
+# `kept`). It downloads nothing with no network, and makes at most one
+# download a pinned build, ever: a claim beside the versions, written
+# before the transfer, makes every later `auto` for that pin say `tried`
+# (a reload, a second shell, the next login), so a failure is the press's.
 #
 # The engine is one executable, `nexthop-engine`: HopSense's open-source
 # agent built under Nexthop's name (github.com/x3me/hopsense), headless,
@@ -31,9 +42,10 @@
 #   3 up-to-date          4 no-curl              5 no-network
 #   6 checksum-mismatch   7 arch-not-supported   8 disk-full
 #   9 not-served         10 no-tool             11 unpinned
-#  12 busy               13 metered             14 offline
+#  12 busy               13 offline             14 repair
+#  15 kept               16 tried
 #
-# 13 and 14 come only from `auto`, before anything is fetched: the press is
+# 13 to 16 come only from `auto`, before anything is fetched: the press is
 # the person's, and is never held back by them.
 #
 # `status` prints `pinned <version>|none` and `installed <version>|none`,
@@ -252,6 +264,50 @@ if [ -L "$current" ]; then
     || finish 1 failed "could not read which engine is current; nothing changed"
 fi
 
+# ---- auto: only what it is sure of ------------------------------------------------------
+# Decided here, under the lock, from what is there now: a press or another
+# shell that got here first is what is read.
+# older <a> <b>: version a is before b, each three numbers; false when
+# either is not.
+older() {
+  o_a=$1; o_b=$2
+  for o_n in 1 2 3; do
+    o_x=${o_a%%.*}; o_y=${o_b%%.*}
+    case $o_x in '' | *[!0-9]*) return 1 ;; esac
+    case $o_y in '' | *[!0-9]*) return 1 ;; esac
+    [ "$o_x" -lt "$o_y" ] && return 0
+    [ "$o_x" -gt "$o_y" ] && return 1
+    [ "$o_n" = 3 ] && return 1
+    case $o_a in *.*) o_a=${o_a#*.} ;; *) return 1 ;; esac
+    case $o_b in *.*) o_b=${o_b#*.} ;; *) return 1 ;; esac
+  done
+  return 1
+}
+if [ "$mode" = auto ]; then
+  if [ -n "$old" ]; then
+    case $old in /*) f=$old ;; *) f=$root/$old ;; esac
+    have=$(version_of "$old")
+    rec=$(digest_of "$old")
+    got=""
+    if [ -f "$f" ] && [ -x "$f" ] && pinned "$rec"; then
+      got=$(sha256sum < "$f" 2>/dev/null) || got=""
+      got=${got%% *}
+    fi
+    [ -n "$got" ] && [ "$got" = "$rec" ] \
+      || finish 14 repair "the installed engine is not whole (not the build its folder names, or missing); press Install engine again"
+    if [ "$old" = "$target" ]; then
+      finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
+    fi
+    older "$have" "$VERSION" \
+      || finish 15 kept "Nexthop's engine $have is installed and kept: not older than this Nexthop's $VERSION"
+  else
+    for d in "$versions"/*; do
+      [ -e "$d" ] || [ -L "$d" ] || continue
+      finish 14 repair "no engine is current, but a version is there; press Install engine to put it right"
+    done
+  fi
+fi
+
 # ---- already here? -------------------------------------------------------------
 # The pinned build in place and current: nothing to do. In place, checked,
 # and not current (the version kept from before): made current again.
@@ -264,17 +320,12 @@ if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
 fi
 
 # ---- the network, for a download nobody pressed for -----------------------------------
-# `auto` fetches nothing on a connection that may cost the person money or
-# that is not up, and says why instead (13 metered, 14 offline), so the
-# panel offers the press. The same rules the engine itself reads a network
-# by (HopSense's fingerprint): metered as NetworkManager says it, `yes` or
-# its guessed `yes`; a phone's hotspot by its gateway's range (iPhone
-# 172.20.10.0/28, Android 192.168.43.0/24 and 192.168.42.0/24, Windows
-# 192.168.137.0/24); offline with no default route, or NetworkManager
-# saying the internet is not reached (none, portal, limited). With no
-# NetworkManager to ask, the gateway and the route alone, as in the engine.
-# Each answer bounded: a tool that hangs is no answer, and no reason to
-# hold back.
+# `auto` downloads nothing with no network to download over: no default
+# route, or NetworkManager saying the internet is not reached (none,
+# portal, limited); unknown (its check turned off) is no reason to hold
+# back. It is no guard against cost: the plugin's own clone just came over
+# the same link, and the engine's own guards govern its checks. Each answer
+# bounded: a tool that hangs is no answer.
 bounded() {
   if command -v timeout >/dev/null 2>&1; then timeout 5 "$@"; else "$@"; fi
 }
@@ -282,29 +333,31 @@ net_guard() {
   if command -v ip >/dev/null 2>&1; then
     r4=$(bounded ip -4 route show default 2>/dev/null | head -c 4096 | head -n 1)
     r6=$(bounded ip -6 route show default 2>/dev/null | head -c 4096 | head -n 1)
-    [ -n "$r4" ] || [ -n "$r6" ] || finish 14 offline "no network: the engine is downloaded once one is up, or press Install"
-    gw=""
-    case $r4 in *" via "*) gw=${r4#* via }; gw=${gw%% *} ;; esac
-    case $gw in
-      172.20.10.[0-9] | 172.20.10.1[0-5] | 192.168.43.* | 192.168.42.* | 192.168.137.*)
-        finish 13 metered "this looks like a phone's hotspot ($gw): the engine (about 10 MB) is not downloaded on one unless you press Install" ;;
-    esac
+    [ -n "$r4" ] || [ -n "$r6" ] || finish 13 offline "no network yet: the engine is downloaded once there is one"
   fi
   if command -v nmcli >/dev/null 2>&1; then
-    nm=$(bounded nmcli -t -f CONNECTIVITY,METERED general 2>/dev/null | head -c 4096 | head -n 1)
-    conn=${nm%%:*}
-    met=${nm#*:}
-    case $met in
-      yes | "yes (guessed)")
-        finish 13 metered "NetworkManager calls this connection metered: the engine (about 10 MB) is not downloaded on it unless you press Install" ;;
-    esac
-    case $conn in
+    nm=$(LC_ALL=C bounded nmcli -t -f CONNECTIVITY general 2>/dev/null | head -c 4096 | head -n 1)
+    case $nm in
       none | portal | limited)
-        finish 14 offline "the internet is not reached ($conn): the engine is downloaded once it is, or press Install" ;;
+        finish 13 offline "the internet is not reached ($nm): the engine is downloaded once it is" ;;
     esac
   fi
 }
-[ "$mode" = auto ] && net_guard
+# claim: the one automatic download of this pin, recorded before it starts
+# (whole, by one rename); one already recorded is `tried`, and a claim that
+# cannot be written is no automatic download at all.
+claim() {
+  c=$root/.auto-$PIN
+  if [ -e "$c" ] || [ -L "$c" ]; then
+    finish 16 tried "Nexthop's engine $VERSION was downloaded by itself once already; press Install to try again"
+  fi
+  t=$root/.auto-$PIN.$$
+  if ! { printf 'auto %s\n' "$VERSION" > "$t"; } 2>/dev/null || ! mv -f "$t" "$c" 2>/dev/null; then
+    rm -f "$t" 2>/dev/null
+    finish 1 failed "could not record the automatic download; press Install instead"
+  fi
+}
+[ "$mode" = auto ] && { net_guard; claim; }
 
 # ---- a private folder ------------------------------------------------------------
 roomy "$root" || no_room "$root"

@@ -900,7 +900,7 @@ var INSTALL_EXITS = {
     0: "done", 1: "failed", 2: "usage", 3: "up-to-date", 4: "no-curl",
     5: "no-network", 6: "checksum-mismatch", 7: "arch-not-supported",
     8: "disk-full", 9: "not-served", 10: "no-tool", 11: "unpinned", 12: "busy",
-    13: "metered", 14: "offline",
+    13: "offline", 14: "repair", 15: "kept", 16: "tried",
 };
 
 /** The stage a line of the script's output names, or "". */
@@ -924,9 +924,9 @@ function installFound(outcome) {
 /** A stage, in the words beside the button. */
 function installStageWords(stage) {
     var words = {
-        "downloading": "Downloading…",
-        "checking": "Checking…",
-        "installing": "Installing…",
+        "downloading": "Downloading Nexthop's engine \u00b7 about 10 MB",
+        "checking": "Checking the download",
+        "installing": "Installing",
     };
     return words[stage] || "";
 }
@@ -934,7 +934,7 @@ function installStageWords(stage) {
 /** An outcome, in one sentence for the card. */
 function installWords(outcome) {
     var words = {
-        "done": "Installed. The engine is starting.",
+        "done": "Waiting for first reading",
         "up-to-date": "The engine is installed and up to date.",
         "no-network": "Could not reach hopsense.net. Check the connection, then try again.",
         "not-served": "hopsense.net did not send the engine. Try again later.",
@@ -945,54 +945,57 @@ function installWords(outcome) {
         "disk-full": "Not enough free disk space: the engine needs about 32 MB.",
         "unpinned": "This Nexthop came out before its engine; update the plugin.",
         "busy": "An install is already running.",
-        "metered": "Not downloaded on a phone's hotspot or a metered connection. Press to install anyway.",
-        "offline": "Waiting for the internet to download the engine.",
+        "offline": "Waiting for a network to download the engine.",
+        "repair": "The installed engine is not whole. Install it again: the same checked download.",
+        "kept": "The installed engine is kept as it is.",
+        "tried": "The engine was downloaded by itself once already. Press to try again.",
     };
     return words[outcome] || "The install did not finish; nothing changed.";
 }
 
 // ---- installing the engine by itself -------------------------------------------------
 //
-// From 0.3.3 the session installs the engine by itself (`install-engine
-// auto`) when it has none it can run: none installed, or one too old for
-// its options. The same script, the same pinned digest and checks as the
-// press; it holds back on a phone's hotspot, a metered connection or with
-// the internet down, and the press stays offered with the reason. After an
-// outcome that may pass (the network, the service, a busy disk), it tries
-// again after AUTO_AGAIN_MS[0], [1], [2], then not again this session; a
-// download that did not match the pinned digest, and what no wait mends
-// (another architecture, a missing tool, an unpinned plugin), are never
-// tried again by themselves.
-var AUTO_AGAIN_MS = [60000, 300000, 1800000];
-var AUTO_NEVER_AGAIN = ["checksum-mismatch", "arch-not-supported", "no-curl", "no-tool", "unpinned", "usage"];
+// Since 0.3.3 enabling Nexthop is the consent to its engine, as a binary in
+// the clone would be: the Service runs `install-engine auto` once each
+// session it reads the engine, with Nexthop 0.2 confirmed retired and
+// HopSense's lock positively free. The script decides under its lock
+// (pristine: install; an intact older build: update; the pin current: up
+// to date; anything else: the press's), downloads nothing with no network,
+// and at most once a pinned build, ever (its claim). The Service only
+// waits and looks again: after "offline", AUTO_OFFLINE_MS (a look, no
+// download), and after "busy" (another shell installing), AUTO_BUSY_MS, to
+// see the winner; everything else is said on the card with the press.
+var AUTO_OFFLINE_MS = [60000, 300000, 1800000];
+var AUTO_BUSY_MS = [5000, 15000, 45000];
 
-/** After an auto install's `outcome`, its `tries` so far (this one
- *  counted): { again: ms or -1 (not by itself), state }, state one of
- *  "done", "held" (metered, offline: the press offered), "failed" (to be
- *  tried again), "stopped" (not by itself any more). */
+/** After an automatic run's `outcome`, the `tries` of that kind so far
+ *  (this one counted): { again: ms or -1, state }, state one of "done"
+ *  (the pinned build current: started, or started again), "current" (up
+ *  to date or kept: nothing to start), "held" (offline: looked at again),
+ *  "waiting" (busy: the winner looked for) or "stopped" (the press's). */
 function autoNext(outcome, tries) {
-    if (installFound(outcome)) return { again: -1, state: "done" };
-    if (AUTO_NEVER_AGAIN.indexOf(outcome) >= 0) return { again: -1, state: "stopped" };
     var n = Math.max(1, tries || 1);
-    var again = n <= AUTO_AGAIN_MS.length ? AUTO_AGAIN_MS[n - 1] : -1;
-    if (outcome === "metered" || outcome === "offline")
-        return { again: again, state: again < 0 ? "stopped" : "held" };
-    return { again: again, state: again < 0 ? "stopped" : "failed" };
+    if (outcome === "done") return { again: -1, state: "done" };
+    if (outcome === "up-to-date" || outcome === "kept") return { again: -1, state: "current" };
+    if (outcome === "offline") {
+        var k = Math.min(n, AUTO_OFFLINE_MS.length) - 1;
+        return { again: AUTO_OFFLINE_MS[k], state: "held" };
+    }
+    if (outcome === "busy" && n <= AUTO_BUSY_MS.length) return { again: AUTO_BUSY_MS[n - 1], state: "waiting" };
+    return { again: -1, state: "stopped" };
 }
 
-/** The card's line about an install the session made or is holding back:
- *  "" when there is nothing to say. `a`: { state ("" | "installing" |
- *  "held" | "failed" | "stopped" | "done"), outcome, again (ms) }. */
+/** The card's line about the Service's own install: "" when there is
+ *  nothing to say. `a`: { state, outcome, again (ms) }. */
 function autoWords(a) {
     if (!a || !a.state) return "";
-    if (a.state === "installing") return "Installing Nexthop's engine \u00b7 about 10 MB";
-    if (a.state === "done") return "";
-    var w = installWords(a.outcome);
-    if (a.state === "held" || a.state === "failed") {
+    if (a.state === "held") {
         var min = typeof a.again === "number" && a.again > 0 ? Math.round(a.again / 60000) : 0;
-        return min > 0 ? w + " Tries again in " + min + (min === 1 ? " minute." : " minutes.") : w;
+        return installWords("offline") + (min > 0 ? " Looks again in " + min + (min === 1 ? " minute." : " minutes.") : "");
     }
-    return w;
+    if (a.state === "waiting") return "Another Nexthop is installing the engine.";
+    if (a.state === "stopped") return installWords(a.outcome);
+    return "";
 }
 
 /** `install-engine status`: what is pinned and what is installed, each a
@@ -1230,6 +1233,20 @@ function reportCopyable(code, text, askedGen, nowGen) {
     return code === 0 && typeof text === "string" && text.length > 0 && askedGen === nowGen;
 }
 
+// The engine's longest interval between speed checks (HopSense's
+// settings.rs INTERVAL_MAX_MIN): what 0.2's "speed checks off" becomes.
+var CHECKS_OFF_MIN = 1440;
+
+/** The carry wrote "once a day" for 0.2's speed checks off (`old`, 0.2's
+ *  own settings, said them off). */
+function checksOffCarried(writes, old) {
+    if (!old || old.contentSpeed !== false) return false;
+    var w = isList(writes) ? writes : [];
+    for (var i = 0; i < w.length; i++)
+        if (w[i] && w[i][0] === "check_interval_min" && w[i][1] === CHECKS_OFF_MIN) return true;
+    return false;
+}
+
 /** Nexthop 0.2's own settings, as writes for the engine: the
  *  `settings set` pairs to make, [] when there is nothing to carry, null
  *  when the source is not the engine (HopSense's settings are its own and
@@ -1248,5 +1265,9 @@ function carryOver(old, agent, source) {
     if (isFinite(up) && up > 0 && agent.plan_up_mbps === null) out.push(["plan_up_mbps", up]);
     if (o.contentSpeed !== false && isFinite(every) && every > 60 && agent.check_interval_min === null)
         out.push(["check_interval_min", every]);
+    // 0.2's speed checks off: the engine has no off for them, so its
+    // longest interval, once a day (CHECKS_OFF_MIN), said in the note.
+    else if (o.contentSpeed === false && agent.check_interval_min === null)
+        out.push(["check_interval_min", CHECKS_OFF_MIN]);
     return out;
 }

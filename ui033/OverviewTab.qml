@@ -51,6 +51,11 @@ Column {
     if (sp.last_down_mbps === null || sp.last_down_mbps === undefined) {
       if (sp.last_failure)
         return "The last speed check got no figure (" + sp.last_failure + ")."
+      // Scored, with no latest rate: the engine started again since its
+      // last check (it keeps the checks, not the last one's figures).
+      if (typeof sp.score === "number")
+        return "From recent checks" + (sp.samples > 0 ? ": " + sp.samples + " here" : "")
+          + (sp.score_at ? ", the newest at " + hhmm(sp.score_at) : "") + "."
       return "No speed check on this network yet."
     }
     if (sp.scored && sp.samples > 1)
@@ -266,6 +271,9 @@ Column {
         if (!sp || typeof sp.last_down_mbps !== "number")
           return held ? "checks paused on phone"
             : (sp && sp.last_failure ? "last check failed"
+               // Scored with no latest rate: the engine started again
+               // since its last check.
+               : sp && typeof sp.score === "number" ? "From recent checks"
                : (tab.live && tab.live.vpn ? "no check via VPN yet" : "no speed check yet"))
         var mbps = Math.round(sp.last_down_mbps) + " Mbps"
         // No check runs while the line is down, so this figure is from

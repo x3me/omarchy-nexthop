@@ -310,62 +310,32 @@ BarWidget {
   }
   onUpdateCheckOnChanged: if (!updateCheckOn) pluginUpdate = ""
 
-  // ---- installing Nexthop's engine, on a press -----------------------------------------
+  // ---- installing Nexthop's engine -------------------------------------------------------
   //
-  // The card's Install and Update engine buttons, and nothing else, run
-  // bin/install-engine: the one engine this plugin pins, from hopsense.net,
-  // checked against its SHA-256 before it is used, made current by one
-  // rename with the version before kept. Kept here rather than in the
-  // panel, so closing the panel does not cut an install off. The script
-  // prints its stage a line at a time and says its result in its exit code
-  // (agent.js `installOutcome`); once the pinned engine is current, the
-  // session starts it, or starts it again on the new version.
-  property string installStage: ""     // downloading | checking | installing
-  property string installOutcome: ""   // the last run's, "" before one
-  // The session's own install (0.3.3: the engine installed by itself when
-  // there is none it can run), which the card shows as an install under
-  // way, with no second press.
-  readonly property bool autoInstalling: !!(session && session.autoState === "installing")
-  readonly property bool installing: installProc.running || autoInstalling
-  readonly property string shownStage: installProc.running ? installStage
-    : (session ? String(session.autoStage || "") : "")
-  // Once it has put the engine in place, the session starts it; the
-  // reading starts again and the versions are read again, as after a press.
+  // The Service installs it (Session.qml: by itself once a session since
+  // 0.3.3, and on the card's Install, Install again and Update engine
+  // presses), one install at a time for the shell; every bar only watches.
+  // bin/install-engine is the one engine this plugin pins, from
+  // hopsense.net, checked against its SHA-256 before it is used, made
+  // current by one rename with the version before kept. When an install
+  // ends, each bar reads the versions and its stream again; the Service
+  // starts the engine, or starts it again on the new build.
+  readonly property bool installing: !!(session && session.installRunning)
+  readonly property bool autoInstalling: installing && !!session.installAuto
+  readonly property string shownStage: session ? String(session.installStage || "") : ""
+  readonly property string installOutcome: session ? String(session.pressOutcome || "") : ""
   readonly property string autoState: session ? String(session.autoState || "") : ""
-  onAutoStateChanged: {
-    if (root.autoState !== "done") return
+  readonly property int installSeq: session ? session.installSeq : 0
+  onInstallSeqChanged: {
+    if (root.installSeq === 0) return
     statusProc.running = true
-    root.streamDamaged = false
-    root.checkAgain()
-  }
-  Process {
-    id: installProc
-    command: ["sh", root.pluginDir + "/bin/install-engine"]
-    stdout: SplitParser {
-      splitMarker: "\n"
-      onRead: function (line) {
-        var s = Agent.installStage(line)
-        if (s !== "") root.installStage = s
-      }
-    }
-    onExited: function (code, status) {
-      root.installStage = ""
-      root.installOutcome = Agent.installOutcome(code)
-      statusProc.running = true
-      // The Service starts it, or starts it again on the new version: the
-      // one owner of the engine, reached here through the shell.
-      if (Agent.installFound(root.installOutcome) && root.session) {
-        root.streamDamaged = false   // repaired: the latch lifts
-        root.session.restartEngine()
-        root.checkAgain()
-      }
+    if (root.autoState === "done" || Agent.installFound(root.installOutcome)) {
+      root.streamDamaged = false   // repaired: the latch lifts
+      root.checkAgain()
     }
   }
   function installEngine() {
-    if (installProc.running) return
-    root.installStage = ""
-    root.installOutcome = ""
-    installProc.running = true
+    if (root.session && typeof root.session.installEngine === "function") root.session.installEngine()
   }
 
   // What is pinned and what is installed (`install-engine status`, which

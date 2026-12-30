@@ -28,6 +28,7 @@ Column {
   readonly property bool switchNote: panel.switchNoteDue
   readonly property bool toldLine: panel.toldLineDue
   readonly property bool trayLine: panel.trayLineDue
+  readonly property bool receipt: panel.receiptDue
   readonly property var facts: panel.retireFacts
 
   spacing: Style.space(8)
@@ -102,6 +103,8 @@ Column {
   // (Panel's planCarried).
   readonly property string switchTip: "Lighter on this computer: 0.60 % of a core where nexthopd "
     + "took 4.36 %, measured side by side on one laptop.\n\n"
+    + (card.panel.checksOffCarried
+       ? "Speed checks: once a day, as close to off as the engine allows (Nexthop 0.2's were off).\n\n" : "")
     + "Nexthop 0.2's history stays on disk, untouched and not carried over: "
     + card.panel.tildePath(card.panel.stateDir) + "."
     + (card.engineLine !== "" ? "\n\n" + card.engineLine : "")
@@ -115,6 +118,7 @@ Column {
       width: parent.width - switchInfo.implicitWidth - Style.space(12)
       text: (card.panel.source === "hopsense" ? "HopSense keeps its own history" : "History starts fresh")
         + (card.panel.planCarried !== "" ? " · " + card.panel.planCarried : "")
+        + (card.panel.checksOffCarried ? " · speed checks once a day" : "")
     }
     Text {
       id: switchInfo
@@ -185,6 +189,40 @@ Column {
       copyCmd.stdinEnabled = false
     }
     onExited: function (code, status) { card.copyState = code === 0 ? "copied" : "failed" }
+  }
+
+  // The engine's receipt: one line, the rest behind its (i).
+  readonly property string engineVersion: card.panel.live && card.panel.live.agent_version
+    ? String(card.panel.live.agent_version) : ""
+  readonly property string receiptTip: "Nexthop's engine" + (card.engineVersion ? " " + card.engineVersion : "")
+    + ": HopSense's open-source agent built under Nexthop's name, from hopsense.net, the one "
+    + "build this Nexthop pins, checked against its SHA-256 before it ran. It runs as your "
+    + "user while the shell runs, measures this computer's connection and checks its speed "
+    + "on a schedule; no account, and its readings stay here.\n\n"
+    + "Turn it off: omarchy plugin disable io.github.x3me.nexthop\n"
+    + "Remove it: omarchy plugin remove io.github.x3me.nexthop, then\n"
+    + "rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine"
+  Item {
+    width: parent.width
+    visible: card.receipt
+    height: visible ? receiptText.implicitHeight : 0
+
+    Line {
+      id: receiptText
+      width: parent.width - receiptInfo.implicitWidth - Style.space(12)
+      text: "Nexthop's engine" + (card.engineVersion ? " " + card.engineVersion : "") + " runs on this computer"
+    }
+    InfoMark {
+      id: receiptInfo
+      objectName: "receipt-info"
+      anchors.right: parent.right
+      anchors.top: parent.top
+      bounds: card.panel.contentArea
+      tip: card.receiptTip
+      size: Style.font.bodySmall
+      dimColor: card.panel.dim
+      hotColor: card.panel.fg
+    }
   }
 
   // The modules line, with Turn off (to the switches) and the consent texts

@@ -45,8 +45,8 @@ Column {
   readonly property string haveVersion: panel.live && panel.live.agent_version
     ? String(panel.live.agent_version) : ""
 
-  // The install button's run, or the session's own (host.autoInstalling),
-  // as the bar entry keeps them.
+  // An install under way, the Service's own or a press's, as the bar entry
+  // reads it from the Service.
   readonly property bool installing: host ? host.installing === true : false
   readonly property string installStage: host ? String(host.shownStage || "") : ""
   readonly property bool autoInstalling: !!(host && host.autoInstalling)
@@ -154,10 +154,11 @@ Column {
           + (card.holder ? " (pid " + card.holder + ")" : "")
           + " would not stop, so this one cannot start. It is asked again each minute."
       if (card.source === "engine") {
-        if (card.installOutcome === "done" && card.status === "not-running")
+        if (card.installing)
+          return Agent.installStageWords(card.installStage) || Agent.installStageWords("downloading")
+        if ((card.installOutcome === "done" || (card.host && card.host.autoState === "done"))
+            && card.status !== "ok" && card.status !== "missing")
           return Agent.installWords("done")
-        if (card.autoInstalling)
-          return Agent.autoWords({ state: "installing" })
         if (card.needsInstall)
           return "Measures this computer's connection."
         if (card.damaged)
@@ -227,8 +228,7 @@ Column {
       y: lineCount > 1 ? 0 : (installButton.height - implicitHeight) / 2
       width: parent.width - x
       wrapMode: Text.WordWrap
-      text: card.installing
-        ? (Agent.installStageWords(card.installStage) || "Starting…")
+      text: card.installing ? ""
         : (card.installOutcome !== "" ? Agent.installWords(card.installOutcome)
            : card.autoLine !== "" ? card.autoLine
            : "About 10 MB")
@@ -254,9 +254,8 @@ Column {
         width: Math.min(implicitWidth, Style.space(360))
         text: "Nexthop's engine: HopSense's open-source agent, built under Nexthop's name. "
           + "From hopsense.net, the one build this Nexthop pins, checked against its SHA-256 "
-          + "before it is used. Installed for your user: no account, no root. Nexthop "
-          + "installs it by itself when enabled, except on a phone's hotspot, a metered "
-          + "connection or offline, where it waits for this press."
+          + "before it is used. Installed for your user: no account, no root. Enabling "
+          + "Nexthop installs it by itself, once; this press tries again."
       }
     }
   }

@@ -508,6 +508,9 @@ Column {
         }
         Text {
           textFormat: Text.PlainText
+          // Wraps within its column: "RETRY ATTEMPTS SINCE CONNECTION".
+          width: parent.width
+          wrapMode: Text.WordWrap
           text: parent.label
           color: tab.panel.dim
           font.family: tab.panel.fontFamily
@@ -532,16 +535,20 @@ Column {
       // no retry count gives none, whose zero is not a count, so then the
       // cumulative retries are not shown either.
       readonly property var retryPct: tab.link ? tab.link.retry_pct : null
+      // The share where the platform gives one (judged: 10 % fills the
+      // meter, past about 5 % the air is genuinely busy); else the
+      // driver's raw count since the connection began, which has no scale
+      // to judge it by: plain, with no meter, "--" with none.
       AirStat {
+        readonly property bool share: typeof parent.retryPct === "number"
         width: parent.cell
-        label: "TX RETRIES"
-        display: typeof parent.retryPct === "number"
-          ? parent.retryPct.toFixed(1) + " %"
-          : (tab.station && typeof tab.station.tx_retries === "number"
+        label: share ? "TX RETRIES" : "RETRY ATTEMPTS SINCE CONNECTION"
+        judged: share
+        display: share ? parent.retryPct.toFixed(1) + " %"
+          : (tab.station && typeof tab.station.tx_retries === "number" && tab.station.tx_retries >= 0
              ? String(tab.station.tx_retries) : "--")
-        // 10% retries fills the meter; past ~5% the air is genuinely busy.
-        frac: typeof parent.retryPct === "number" ? parent.retryPct / 10 : 0
-        bad: typeof parent.retryPct === "number" && parent.retryPct > 5
+        frac: share ? parent.retryPct / 10 : 0
+        bad: share && parent.retryPct > 5
       }
       // The driver's failed sends, plain: no threshold for them has been
       // measured (the amber at more than 10, on a count since association,

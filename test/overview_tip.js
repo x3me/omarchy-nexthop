@@ -69,8 +69,12 @@ equal(tip(Object.assign({}, speed, { scored: false, score: null }), none, false)
 equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: "down:http-429" }),
           none, false),
       "The last speed check got no figure (down:http-429).", "a failed check");
-equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: null }), none, false),
+equal(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: null, score: null }), none, false),
       "No speed check on this network yet.", "none yet");
+// Scored, with no latest rate (the engine started again since its last
+// check): never "no speed check yet".
+equal(/^From recent checks/.test(tip(Object.assign({}, speed, { last_down_mbps: null, last_failure: null, score: 91, samples: 3 }), none, false)),
+      true, "scored with no latest rate: from recent checks");
 
 equal(tip(speed, none, true),
       "Speed checks are paused on this phone's hotspot,\n"

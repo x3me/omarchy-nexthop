@@ -114,6 +114,7 @@ Panel {
     root.writeQueue = []
     root.carrying = false
     root.planCarried = ""
+    root.checksOffCarried = false
     // A report asked under the source before is not copied, or said.
     root.reportState = ""
     root.reportGen = -1
@@ -510,11 +511,20 @@ Panel {
     root.dismissTray()
   }
   // Got it: everything the card says, said.
+  // The engine's receipt, said once to whoever reads Nexthop's engine
+  // (since 0.3.3 it arrives with the plugin): what it is and where from,
+  // how to turn it off and how to remove it, behind its (i); remembered on
+  // the bar entry (`installTold`).
+  property bool receiptDismissed: false
+  readonly property bool receiptDue: agentReady && source === "engine" && !receiptDismissed
+    && settingOf("installTold", false) !== true
   function dismissCard() {
     var tray = root.trayLineDue
+    var receipt = root.receiptDue
     if (root.switchNoteDue) root.dismissSwitch()
     else if (root.toldLineDue) root.markTold()
     if (tray) root.dismissTray()
+    if (receipt) { root.receiptDismissed = true; root.writeSetting("installTold", true) }
   }
 
   function dismissSwitch() {
@@ -546,6 +556,9 @@ Panel {
   // carried over"), else "": the switch-over note claims only that. A half
   // the engine already had is kept and not claimed.
   property string planCarried: ""
+  // 0.2's speed checks off, carried as once a day (agent.js
+  // checksOffCarried), once every write of the carry succeeded.
+  property bool checksOffCarried: false
   readonly property bool liveHasSettings: !!(live && live.settings)
   function maybeCarry() {
     if (Agent.carryDue(root.agentReady, root.source, root.live ? root.live.settings : null,
@@ -557,19 +570,21 @@ Panel {
   function carryOverSettings() {
     if (!root.agentReady || !root.live.settings) return
     if (root.carrying || root.settingOf("settingsCarried", false) === true) return
-    var writes = Agent.carryOver({
+    var old = {
       planDownMbps: root.setting("planDownMbps", 0),
       planUpMbps: root.setting("planUpMbps", 0),
       contentSpeedIntervalMin: root.setting("contentSpeedIntervalMin", 60),
       contentSpeed: root.setting("contentSpeed", true),
       meteredCare: root.setting("meteredCare", true),
-    }, root.live.settings, root.source)
+    }
+    var writes = Agent.carryOver(old, root.live.settings, root.source)
     if (writes === null) return
     if (writes.length === 0) { root.writeSetting("settingsCarried", true); return }
     root.carrying = true
     var left = writes.length
     var failed = false
     var planWords = Agent.planCarriedWords(writes)
+    var offWords = Agent.checksOffCarried(writes, old)
     for (var i = 0; i < writes.length; i++) {
       root.agentWrite(["settings", "set", writes[i][0], String(writes[i][1])], function (code) {
         if (code !== 0) failed = true
@@ -579,6 +594,7 @@ Panel {
         if (failed) return
         root.writeSetting("settingsCarried", true)
         root.planCarried = planWords
+        root.checksOffCarried = offWords
       })
     }
   }
@@ -1174,7 +1190,7 @@ Panel {
         SwitchCard {
           width: parent.width
           panel: root
-          visible: root.switchNoteDue || root.toldLineDue || root.trayLineDue
+          visible: root.switchNoteDue || root.toldLineDue || root.trayLineDue || root.receiptDue
           height: visible ? implicitHeight : 0
         }
 
