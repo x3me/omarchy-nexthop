@@ -255,10 +255,16 @@ function onRetired(s, code, facts, now) {
             if (s.engine === "old-running") s.engine = "";
             if (kind === "auto" && s.engine === "yielded") {
                 acts.push({ do: "log", text: "the engine gave way to HopSense; the one put in place waits for a press" });
-                return acts;
+            } else {
+                s.fresh = true;
+                acts = acts.concat(restartEngine(s, now));
+                // A stop first (the engine ran): an automatic restart
+                // still yields to HopSense if the engine gave way meanwhile.
+                if (s.startAfterStop) s.startAfterStop = kind;
             }
-            s.fresh = true;
-            return acts.concat(restartEngine(s, now));
+            // An automatic attempt whose wait met this one goes on too.
+            if (s.auto.state === "checking" && !s.install && s.supervise) acts.push({ do: "probe" });
+            return acts;
         }
         _reset(s);
         if (s.engine === "old-running") s.engine = "";
@@ -268,7 +274,8 @@ function onRetired(s, code, facts, now) {
         if (s.auto.state === "checking" && !s.install && s.supervise) acts.push({ do: "probe" });
         else _maybeAuto(s, acts, false);
     }
-    if (!confirmed && s.source === "engine" && s.supervise && s.engine !== "running") s.engine = "old-running";
+    // A yield stays a yield through the wait: only a press undoes it.
+    if (!confirmed && s.source === "engine" && s.supervise && s.engine !== "running" && s.engine !== "yielded") s.engine = "old-running";
     return acts;
 }
 
@@ -317,10 +324,19 @@ function onExit(s, code, ranMs, now, engineExit, backoff) {
     var acts = [];
     if (s.stopping) {
         s.stopping = false;
-        if (s.engine !== "yielded") s.engine = "stopped";
-        acts.push({ do: "log", text: "engine exited " + code + " (stopped)" });
+        // Stopped as asked, unless it gave way to HopSense first (4): then
+        // it is a yield, and an automatic restart waits for a press.
+        var gaveWay = engineExit(code) === "yielded";
+        if (gaveWay) s.engine = "yielded";
+        else if (s.engine !== "yielded") s.engine = "stopped";
+        acts.push({ do: "log", text: "engine exited " + code + (gaveWay ? " (gave way to HopSense)" : " (stopped)") });
         if (s.startAfterStop) {
+            var again = s.startAfterStop;
             s.startAfterStop = false;
+            if (gaveWay && again === "auto") {
+                acts.push({ do: "log", text: "the one put in place waits for a press" });
+                return acts;
+            }
             _reset(s);
             s.engine = "";
             _maybeStart(s, now, acts);

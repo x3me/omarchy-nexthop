@@ -307,6 +307,35 @@ for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-serv
   exit(w.s, 4);
   const d = L.onRetired(w.s, 0, clean, 0);
   check(count(d, "start") === 0 && w.s.engine === "yielded", "another build running, then the yield: left yielded", d);
+  // 4, then done, then 0.2's lock held or not known, then clean: still
+  // yielded, no start.
+  for (const [label, code, facts] of [["held", 1, held], ["not known", 0, A.retireFacts("")]]) {
+    const y = start();
+    exit(y.s, 4);
+    installed(y.s, "done");
+    const r1 = L.onRetired(y.s, code, facts, 0);
+    check(y.s.engine === "yielded" && count(r1, "start") === 0, `yielded, installed, 0.2's lock ${label}: still yielded`, y.s.engine);
+    const r2 = L.onRetired(y.s, 0, clean, 0);
+    check(count(r2, "start") === 0 && y.s.engine === "yielded", `then clean: no start over the yield`, r2);
+  }
+  // The engine gives way (4) as it is stopped to start the new build: an
+  // automatic restart waits for a press; a press's starts.
+  const z = start();
+  installed(z.s, "done");
+  check(count(L.onRetired(z.s, 0, clean, 0), "stop") === 1, "an update while it runs: stopped first");
+  const zz = exit(z.s, 4);
+  check(count(zz, "start") === 0 && z.s.engine === "yielded", "it gave way to HopSense as it stopped: left yielded", zz);
+  const q = start();
+  installed(q.s, "tried");
+  L.installEngine(q.s);
+  installed(q.s, "done");
+  L.onRetired(q.s, 0, clean, 0);
+  const qq = exit(q.s, 4);
+  check(count(qq, "start") === 1, "a press's update, the engine giving way as it stopped: started (the person's)", qq);
+  const st = start();
+  L.useHopSense(st.s);
+  exit(st.s, 4);
+  check(st.s.engine === "yielded", "stopped for HopSense and exiting 4: a yield");
   // A press is the person's: it starts over a yield.
   const x = start();
   installed(x.s, "tried");
@@ -347,7 +376,7 @@ for (const o of ["done", "up-to-date"]) {
   installed(s, "offline");
   L.installEngine(s);
   const a = installed(s, o);
-  check(count(a, "retire") === 1 && count(a, "start") === 0, `pressed ${o}: 0.2's retirement asked again first`, a);
+  check(count(a, "retire") === 1 && count(a, "start") === 0 && s.afterInstall === "press", `pressed ${o}: 0.2's retirement asked again first`, a);
   const b = L.onRetired(s, 1, held, 0);
   const c = L.onRetired(s, 0, unknown, 0);
   const d = L.onRetired(s, 2, clean, 0);
@@ -359,8 +388,10 @@ for (const o of ["done", "up-to-date"]) {
   // The source changed before the clean answer: nothing starts.
   const t = start();
   exit(t.s, 127);
-  L.installEngine(t.s);
+  installed(t.s, "offline");
+  check(count(L.installEngine(t.s), "install", { auto: false }) === 1, `pressed ${o}, then HopSense: the press's install`);
   installed(t.s, o);
+  check(t.s.afterInstall === "press", `pressed ${o}, then HopSense: its start waits on 0.2's answer`, t.s.afterInstall);
   L.onRetired(t.s, 1, held, 0);
   L.useHopSense(t.s);
   check(count(L.onRetired(t.s, 0, clean, 0), "start") === 0 && t.s.source === "hopsense", `pressed ${o}, then HopSense chosen: nothing starts`);
@@ -421,6 +452,17 @@ function makeWorld(o) {
     w.now = Math.max(w.now, until);
   };
   w.release = () => { const g = w.gate; w.gate = null; if (g) g(); };
+  w.runUntil = (pred, max) => {
+    const end = w.now + max;
+    while (!pred() && w.q.length) {
+      w.q.sort((a, b) => a.t - b.t || a.n - b.n);
+      if (w.q[0].t > end) break;
+      const e = w.q.shift();
+      w.now = e.t;
+      e.fn();
+    }
+    return pred();
+  };
   // bin/install-engine, as the logic sees it: decided under the lock 40 ms
   // after it is asked; a download held on the gate; the waiter told at the
   // end, if its Service is still there.
@@ -646,6 +688,31 @@ for (const [label, after] of [["seconds", 30000], ["minutes (past 65 s)", 300000
   w.release();
   w.run(w.now + 20000);
   check(b.measuring() && JSON.stringify(b.ran) === JSON.stringify(["0.1.98", "0.1.99"]), "and B moves onto its own pin", b.ran);
+}
+{
+  // The rescue's last check (0.2's lock held) and the offline wait meet:
+  // the engine starts once the lock is gone, and the update still happens
+  // once online.
+  const w = reloadMidDownload();
+  const b = w.service("0.1.99");
+  b.begin();
+  w.run(w.now + 2000);
+  w.online = false;
+  w.release();
+  check(w.runUntil(() => b.s.auto.state === "held", 20000), "offline answer for B's own pin");
+  w.foreign = true;
+  w.run(w.now + 20000);
+  check(b.ran.length === 0 && b.s.afterInstall === "auto", "0.2's lock held at the rescue's last check: nothing started yet", { ran: b.ran });
+  w.online = true;
+  w.run(w.now + 90000);
+  check(b.ran.length === 0 && b.s.auto.state === "checking", "the offline timer meets it: the attempt waits on the same lock");
+  w.foreign = false;
+  w.run(w.now + 90000);
+  check(JSON.stringify(b.ran) === JSON.stringify(["0.1.98"]) && w.lock && w.transfers === 2,
+    "the lock gone: 0.1.98 started, and B's own download goes on", { ran: b.ran, auto: b.s.auto, t: w.transfers });
+  w.release();
+  w.run(w.now + 20000);
+  check(b.measuring() && JSON.stringify(b.ran) === JSON.stringify(["0.1.98", "0.1.99"]), "then B moves onto its own pin", b.ran);
 }
 {
   const w = reloadMidDownload();
