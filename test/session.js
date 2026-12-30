@@ -306,18 +306,11 @@ check(/switchNoteDue: agentReady && oldData === "yes"\s*&& !!\(hostWidget && hos
   check(/\(card\.panel\.planCarried !== "" \? " · " \+ card\.panel\.planCarried : ""\)/.test(sw) && !/plan carried over/.test(sw),
     "the plan is said carried only in the panel's words for what its writes carried");
 }
-// The engine's folders: never a removal offered while it may run. The one
-// place they are named is the receipt's (i), which says to remove the
-// plugin first.
+// The engine's folders: never a removal offered while it may run, nowhere
+// in the panel. The receipt's (i) points to the README's Remove, which
+// waits for an install and the engine first.
 for (const f of UI.files.filter((x) => x.endsWith(".qml"))) {
-  let t = read(f);
-  if (f === "SwitchCard.qml") {
-    const a = t.indexOf("readonly property string receiptTip:"), b = t.indexOf("\n  Item {", a);
-    const tip = t.slice(a, b);
-    check(a > 0 && /"Remove it: omarchy plugin remove io\.github\.x3me\.nexthop, then\\n"\s*\+ "rm -r ~\/\.local\/share\/nexthop-engine ~\/\.local\/state\/nexthop-engine"/.test(tip),
-      "the receipt names the folders only after removing the plugin");
-    t = t.slice(0, a) + t.slice(b);
-  }
+  const t = read(f);
   check(!/nexthop-engine[^"\n]*rm -r|rm -r[^"\n]*nexthop-engine/.test(t), `${f}: never offers to remove the engine's folders`);
 }
 check(/reportRead\.command = root\.agentCommand\(\["report", "--text", "--hours", "24"\]\)/.test(panel)
@@ -363,7 +356,7 @@ check(/onEngineStateChanged: \{\s*if \(!root\.streamWithheld\(\)\) return\s*retr
 check(/var why = Agent\.exitStatus\(code, root\.source\)\n(?:\s*\/\/[^\n]*\n)*\s*if \(why === "damaged" && root\.streamGen === root\.readGen\) root\.streamDamaged = true\n\s*if \(root\.restarting\) \{/.test(bar)
   && /if \(why === "damaged" \|\| root\.streamWithheld\(\)\) return/.test(bar)
   && /function sourceReset\(\) \{\s*root\.streamDamaged = false/.test(bar)
-  && /if \(root\.autoState === "done" \|\| Agent\.installFound\(root\.installOutcome\)\) \{\s*root\.streamDamaged = false/.test(bar)
+  && /onEngineSeqChanged: \{\s*if \(root\.engineSeq === 0\) return\s*statusProc\.running = true\s*root\.streamDamaged = false/.test(bar)
   && (bar.match(/root\.streamDamaged = /g) || []).length === 3
   && /onStreamArgsChanged: restartStream\(\)/.test(bar)
   && /function restartStream\(\) \{\s*if \(!stateStream\.running\) \{\s*retryStream\.stop\(\)\s*root\.startStream\(\)/.test(bar),

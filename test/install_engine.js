@@ -70,7 +70,7 @@ process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }));
 
 const NEEDED = ["sh", "cat", "cp", "mv", "rm", "mkdir", "chmod", "ls", "sha256sum", "mktemp",
   "env", "dirname", "basename", "head", "cut", "tr", "sed", "grep", "stat", "sleep", "find",
-  "wc", "df", "id", "touch", "uname", "ln", "readlink", "timeout", "flock"];
+  "wc", "df", "id", "touch", "uname", "ln", "readlink", "timeout", "flock", "setsid"];
 const REAL = {};
 for (const t of NEEDED) {
   REAL[t] = which(t);
@@ -92,11 +92,16 @@ const stub = (name, body) =>
   fs.writeFileSync(path.join(stubs, name), "#!" + REAL.sh + "\n" + body, { mode: 0o755 });
 stub("curl", `
 for a in "$@"; do printf '%s\\n' "$a"; done > "$STUB_LOG/curl.args"
+echo call >> "$STUB_LOG/curl.calls"
+[ -n "\${CURL_COUNT:-}" ] && echo call >> "$CURL_COUNT"
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "--output" ] && out=$a; prev=$a; done
 [ -n "$out" ] && stat -c '%a %n' "$(dirname "$out")" > "$STUB_LOG/curl.dir"
 case \${CURL_DO:-} in
   file:*) cp "\${CURL_DO#file:}" "$out" ;;
+  gate:*) g=\${CURL_DO#gate:}; src=\${g#*:}; g=\${g%%:*}
+          n=0; while [ ! -e "$g" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+          cp "$src" "$out" ;;
   exit:*) [ -n "$out" ] && printf 'partial' > "$out"; exit "\${CURL_DO#exit:}" ;;
 esac
 `);
@@ -201,6 +206,7 @@ function run(script, o) {
     out: (r.stdout || "").split("\n").filter(Boolean),
     err: r.stderr || "",
     curlArgs: read("curl.args") === null ? null : read("curl.args").split("\n").filter(Boolean),
+    calls: read("curl.calls") === null ? 0 : read("curl.calls").split("\n").filter(Boolean).length,
     curlDir: read("curl.dir"),
     ran: read("ran"),
   };
@@ -707,7 +713,7 @@ for (const [rc, code, word] of [
 // Counters, not strings: how many downloads each run made (curl's argument
 // log), and whether the engine was run for anything but --version.
 {
-  const downloads = (r) => (r.curlArgs === null ? 0 : 1);
+  const downloads = (r) => r.calls;
   const auto = (o) => run(local, Object.assign({ args: ["auto"] }, o || {},
     { env: Object.assign({ CURL_DO: "file:" + good.file }, (o && o.env) || {}) }));
   const claimed = (h) => fs.existsSync(path.join(eroot(h), ".auto-" + good.sum));
@@ -832,9 +838,222 @@ for (const [rc, code, word] of [
   const at = (x) => SOURCE.indexOf(x);
   check(at("flock -n 9") > 0 && at('if [ "$mode" = auto ]; then') > at("flock -n 9")
     && at("[ \"$mode\" = auto ] && { net_guard; claim; }") > at('if [ "$mode" = auto ]; then')
-    && at("say downloading") > at("[ \"$mode\" = auto ] && { net_guard; claim; }"),
+    && at("stage downloading") > at("[ \"$mode\" = auto ] && { net_guard; claim; }"),
     "auto decides under the lock, then checks the network and claims, then downloads");
 }
+// ---- a reload never ends a download: the worker in its own session --------------------------------
+// Astra's regression at the script's level: A spawns its install (`spawn
+// auto`); the transfer is held on a gate; A's waiter is killed and its pipes
+// closed, as a reload destroys the Service; B finds no engine to run
+// (bin/agent exits 127) and its own `auto` finds the lock held (12); the
+// gate opens; A's worker finishes alone and leaves its result; B's next
+// `auto` is up to date, and `progress` says what happened. One download.
+{
+  const h = home();
+  const logs = fs.mkdtempSync(path.join(root, "logs-"));
+  const gate = path.join(root, "gate-" + n);
+  const count = path.join(logs, "all-calls");
+  const env = { PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"),
+    CURL_DO: "gate:" + gate + ":" + good.file, CURL_COUNT: count };
+  const a = spawn(REAL.sh, [local, "spawn", "auto"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const wait = (cond, ms) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) spawnSync(REAL.sleep, ["0.1"]); return cond(); };
+  const progress = () => {
+    const r = spawnSync(REAL.sh, [local, "progress"], { env, encoding: "utf8" });
+    return (r.stdout || "").split("\n").filter(Boolean);
+  };
+  check(wait(() => progress().includes("stage downloading"), 10000), "spawn: the worker runs, and says its stage", JSON.stringify(progress()));
+  check(progress().includes("running yes"), "progress: running while the lock is held");
+  // The Service goes: its waiter killed, its pipes closed.
+  a.stdout.destroy(); a.stderr.destroy(); a.stdin.destroy();
+  a.kill("SIGKILL");
+  spawnSync(REAL.sleep, ["0.5"]);
+  check(progress().includes("running yes"), "the waiter killed: the worker still runs and holds the lock", JSON.stringify(progress()));
+  // B: nothing to run yet, and its own auto finds the lock held.
+  const b127 = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env, encoding: "utf8" });
+  check(b127.status === 127, "B's launch finds no engine: 127", b127.status);
+  let r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file, CURL_COUNT: count } });
+  check(r.code === 12 && r.calls === 0, "B's auto while A's worker holds the lock: busy, nothing fetched", describe(r));
+  // The gate opens: A's worker finishes alone.
+  fs.writeFileSync(gate, "go");
+  check(wait(() => progress().includes("running no"), 15000), "A's worker finishes", JSON.stringify(progress()));
+  check(progress().includes("last 0 done") && link(h, "current") === target(V, good.sum), "and leaves its result, the engine current",
+    JSON.stringify(progress()) + " " + link(h, "current"));
+  r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file, CURL_COUNT: count } });
+  check(r.code === 3 && r.calls === 0, "B looks again: up to date, nothing fetched", describe(r));
+  const b = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env, encoding: "utf8" });
+  check(b.status === 0 && /^Nexthop /.test(b.stdout), "and B's launch now finds the engine", b.status + " " + b.stdout);
+  const calls = fs.existsSync(count) ? fs.readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0;
+  check(calls === 1, "one transfer in all", calls);
+  check(!progress().some((l) => /^stage /.test(l)), "no stage once it is over");
+}
+// The same, the gate opening before B's lock: B's auto is up to date straight away.
+{
+  const h = home();
+  const logs = fs.mkdtempSync(path.join(root, "logs-"));
+  const gate = path.join(root, "gate2-" + n);
+  const env = { PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"), CURL_DO: "gate:" + gate + ":" + good.file };
+  const a = spawn(REAL.sh, [local, "spawn", "auto"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  spawnSync(REAL.sleep, ["0.8"]);
+  a.stdout.destroy(); a.stderr.destroy(); a.kill("SIGKILL");
+  fs.writeFileSync(gate, "go");
+  const end = Date.now() + 15000;
+  while (link(h, "current") === null && Date.now() < end) spawnSync(REAL.sleep, ["0.1"]);
+  spawnSync(REAL.sleep, ["0.3"]);
+  const r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 3 && r.calls === 0, "the winner done before B's lock: up to date, nothing fetched", describe(r));
+}
+// A mismatch in the detached worker: its result is the mismatch, and the
+// next auto has nothing to fetch by itself.
+{
+  const h = home();
+  const logs = fs.mkdtempSync(path.join(root, "logs-"));
+  const env = { PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"), CURL_DO: "file:" + other.file };
+  const w = spawnSync(REAL.sh, [local, "spawn", "auto"], { env, encoding: "utf8" });
+  check(w.status === 6 && w.stdout === "", "spawn: the waiter returns the worker's exit, and prints nothing (its output is isolated)", w.status + " " + JSON.stringify(w.stdout));
+  const p = spawnSync(REAL.sh, [local, "progress"], { env, encoding: "utf8" }).stdout;
+  check(/last 6 checksum-mismatch/.test(p), "progress: the mismatch is the last result", p);
+  const r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 16 && r.calls === 0, "and auto after it: tried", describe(r));
+  const busyRun = (() => {
+    const hh = home();
+    fs.mkdirSync(eroot(hh), { recursive: true });
+    fs.writeFileSync(path.join(eroot(hh), ".result"), "0 done\n");
+    const holder = spawn(REAL.flock, [path.join(eroot(hh), ".lock"), REAL.sleep, "2"]);
+    spawnSync(REAL.sleep, ["0.4"]);
+    const x = run(local, { home: hh, args: ["auto"] });
+    holder.kill();
+    return { x, result: fs.readFileSync(path.join(eroot(hh), ".result"), "utf8") };
+  })();
+  check(busyRun.x.code === 12 && busyRun.result === "0 done\n", "a busy run leaves the winner's result as it was", JSON.stringify(busyRun.result));
+  const u = run(local, { args: ["spawn", "now"] });
+  check(u.code === 2, "spawn takes auto or press", describe(u));
+}
+
+// ---- progress <pid>: the build that engine runs, against current ------------------------------
+{
+  const hh = home();
+  const real = fs.realpathSync(REAL.sleep);
+  const mk = (v, sum) => {
+    const d = path.join(eroot(hh), "versions", `${v}-${sum}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(real, path.join(d, "nexthop-engine"));
+    fs.chmodSync(path.join(d, "nexthop-engine"), 0o755);
+    return target(v, sum);
+  };
+  const a = mk(V, good.sum), b = mk("0.1.97", older.sum);
+  const cur = path.join(eroot(hh), "current");
+  fs.symlinkSync(a, cur);
+  const prog = (args) => (spawnSync(REAL.sh, [local, "progress"].concat(args), { env: { PATH: tools, HOME: hh }, encoding: "utf8" }).stdout || "")
+    .split("\n").filter(Boolean);
+  const e = spawn(path.join(eroot(hh), a), ["30"]);
+  const q = spawn(real, ["30"]);
+  const until = Date.now() + 5000;
+  while (!prog([String(e.pid)]).includes("engine current") && Date.now() < until) spawnSync(REAL.sleep, ["0.05"]);
+  check(prog([String(e.pid)]).includes("engine current"), "progress <pid>: the engine runs the current build", JSON.stringify(prog([String(e.pid)])));
+  fs.unlinkSync(cur);
+  fs.symlinkSync(b, cur);
+  check(prog([String(e.pid)]).includes("engine other"), "progress <pid>: current moved on under it: another build", JSON.stringify(prog([String(e.pid)])));
+  check(prog([String(q.pid)]).includes("engine unknown"), "progress <pid>: a process not run from the versions cannot be told");
+  check(!prog([]).some((l) => /^engine /.test(l)), "progress with no pid says nothing of an engine");
+  e.kill("SIGKILL"); q.kill("SIGKILL");
+  spawnSync(REAL.sleep, ["0.2"]);
+  check(prog([String(e.pid)]).includes("engine unknown"), "progress <pid>: a process gone cannot be told");
+  check(prog([]).length > 0 && fs.readdirSync(eroot(hh)).sort().join(",") === "current,versions", "progress creates nothing",
+    fs.readdirSync(eroot(hh)).join(","));
+  for (const bad of [["12x"], ["-1"], [""], ["1", "2"]]) {
+    const r = run(local, { home: hh, args: ["progress"].concat(bad) });
+    check(r.code === 2, "progress takes one number at most: " + JSON.stringify(bad), describe(r));
+  }
+}
+
+// ---- removed while it downloads: nothing put in place ------------------------------------------
+// A transfer held on a gate, run as the Service runs it, with its exit
+// code written down: the plugin removed (its copy of the script gone), or
+// the engine's folder removed and made again by another install.
+{
+  const held = (removeIt) => {
+    const d = fs.mkdtempSync(path.join(root, "plugin-"));
+    const script = path.join(d, "install-engine");
+    fs.copyFileSync(local, script);
+    const hh = home();
+    const logs = fs.mkdtempSync(path.join(root, "logs-"));
+    const gate = path.join(logs, "gate");
+    const codeFile = path.join(logs, "code");
+    const env = { PATH: stubs + ":" + tools, HOME: hh, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"),
+      CURL_DO: "gate:" + gate + ":" + good.file };
+    spawn(REAL.sh, ["-c", 'sh "$0" auto; echo $? > "$1"', script, codeFile], { env, stdio: "ignore" });
+    const prog = () => (spawnSync(REAL.sh, [local, "progress"], { env, encoding: "utf8" }).stdout || "");
+    const until = Date.now() + 10000;
+    while (!/stage downloading/.test(prog()) && Date.now() < until) spawnSync(REAL.sleep, ["0.05"]);
+    removeIt(script, hh);
+    fs.writeFileSync(gate, "go");
+    const end = Date.now() + 15000;
+    while (!fs.existsSync(codeFile) && Date.now() < end) spawnSync(REAL.sleep, ["0.05"]);
+    return { code: fs.existsSync(codeFile) ? Number(fs.readFileSync(codeFile, "utf8")) : null, home: hh };
+  };
+  let r = held((script) => fs.unlinkSync(script));
+  check(r.code === 17 && link(r.home, "current") === null && versionsIn(r.home).length === 0 && strays(r.home).length === 0,
+    "the plugin removed during the download: removed, nothing put in place, nothing left", r.code + " " + snapshot(r.home));
+  r = held((script, hh) => {
+    fs.rmSync(eroot(hh), { recursive: true, force: true });
+    fs.mkdirSync(eroot(hh), { recursive: true });
+    fs.writeFileSync(path.join(eroot(hh), ".lock"), "");
+    fs.writeFileSync(path.join(eroot(hh), "theirs"), "x");
+  });
+  check(r.code === 17 && fs.readdirSync(eroot(r.home)).sort().join(",") === ".lock,theirs",
+    "the folder removed and made again: removed, and the new folder untouched", r.code + " " + fs.readdirSync(eroot(r.home)).join(","));
+  r = held((script, hh) => fs.rmSync(eroot(hh), { recursive: true, force: true }));
+  check(r.code !== 0 && !fs.existsSync(eroot(r.home)), "the folder removed: never made again by the install", r.code);
+}
+
+// ---- a file that cannot be run is never made current ---------------------------------------------
+{
+  // An intact older engine runs; the pinned bytes are there, not executable.
+  const prep = () => {
+    const hh = home();
+    run(localOlder, { home: hh, env: { CURL_DO: "file:" + older.file } });
+    const d = path.join(eroot(hh), "versions", `${V}-${good.sum}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(good.file, path.join(d, "nexthop-engine"));
+    fs.chmodSync(path.join(d, "nexthop-engine"), 0o644);
+    return hh;
+  };
+  let hh = prep();
+  let r = run(local, { home: hh, args: ["auto"], env: { FAKE_ROUTE4: "" } });
+  check(r.code === 14 && last(r) === "repair" && link(hh, "current") === target("0.1.97", older.sum) && r.calls === 0,
+    "auto: pinned bytes that cannot be run: repair, the working engine left current", describe(r));
+  const next = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env: { PATH: tools, HOME: hh }, encoding: "utf8" });
+  check(next.status === 0 && /0\.1\.97/.test(next.stdout), "and the next launch runs the working one", next.status + " " + next.stdout);
+  r = run(local, { home: hh });
+  check(r.code === 0 && link(hh, "current") === target(V, good.sum)
+    && (fs.statSync(path.join(eroot(hh), target(V, good.sum))).mode & 0o111) !== 0 && r.calls === 0,
+    "a press: made executable again and current, nothing fetched", describe(r));
+  const after = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env: { PATH: tools, HOME: hh }, encoding: "utf8" });
+  check(after.status === 0 && new RegExp(V.replace(/\./g, "\\.")).test(after.stdout), "and the next launch runs it", after.status + " " + after.stdout);
+  // The pinned build current but not executable: a press restores it, never "up to date" for ever.
+  hh = home();
+  run(local, { home: hh, env: { CURL_DO: "file:" + good.file } });
+  fs.chmodSync(path.join(eroot(hh), target(V, good.sum)), 0o644);
+  r = run(local, { home: hh });
+  check(r.code === 0 && (fs.statSync(path.join(eroot(hh), target(V, good.sum))).mode & 0o111) !== 0,
+    "a press on a current engine that cannot be run: made executable again", describe(r));
+  r = run(local, { home: hh });
+  check(r.code === 3, "then up to date", describe(r));
+}
+// A version that is not three numbers is never compared: kept.
+{
+  const hh = home();
+  const d = path.join(eroot(hh), "versions", `0.1.97.5-${older.sum}`);
+  fs.mkdirSync(d, { recursive: true });
+  fs.copyFileSync(older.file, path.join(d, "nexthop-engine"));
+  fs.chmodSync(path.join(d, "nexthop-engine"), 0o755);
+  fs.symlinkSync(`versions/0.1.97.5-${older.sum}/nexthop-engine`, path.join(eroot(hh), "current"));
+  const r = run(local, { home: hh, args: ["auto"], env: { CURL_DO: "file:" + good.file } });
+  check(r.code === 15 && r.calls === 0, "auto: an installed version that is not three numbers is kept, never compared", describe(r));
+  const s2 = SOURCE.slice(SOURCE.indexOf("triple() {"), SOURCE.indexOf("older() {"));
+  check(/\*\[!0-9\.\]\*/.test(s2) && /older\(\) \{\s*triple "\$1" && triple "\$2" \|\| return 1/.test(SOURCE), "both versions validated before comparing");
+}
+
 // Two automatic runs at once (two shells): one download between them.
 {
   const h = home();
@@ -866,7 +1085,7 @@ for (const [rc, code, word] of [
   for (const k of Object.keys(A.INSTALL_EXITS))
     check(said[k] === A.INSTALL_EXITS[k], `table: agent.js's exit ${k} is one the script uses`);
   for (const s of A.INSTALL_STAGES) {
-    check(new RegExp("say " + s + "\\b").test(SOURCE), `table: the script says the stage ${s}`);
+    check(new RegExp("(say|stage) " + s + "\\b").test(SOURCE), `table: the script says the stage ${s}`);
     check(A.installStage(s + "\n") === s && A.installStageWords(s) !== "", `table: ${s} has words`);
   }
   check(A.installStage("done") === "" && A.installStage("x".repeat(9999)) === "", "table: a result is no stage");

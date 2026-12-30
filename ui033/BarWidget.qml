@@ -314,25 +314,27 @@ BarWidget {
   //
   // The Service installs it (Session.qml: by itself once a session since
   // 0.3.3, and on the card's Install, Install again and Update engine
-  // presses), one install at a time for the shell; every bar only watches.
-  // bin/install-engine is the one engine this plugin pins, from
-  // hopsense.net, checked against its SHA-256 before it is used, made
-  // current by one rename with the version before kept. When an install
-  // ends, each bar reads the versions and its stream again; the Service
-  // starts the engine, or starts it again on the new build.
+  // presses), one install at a time for the shell, and watches one begun
+  // before a reload; every bar only watches. bin/install-engine is the one
+  // engine this plugin pins, from hopsense.net, checked against its
+  // SHA-256 before it is used, made current by one rename with the version
+  // before kept. When an install ends, each bar reads the versions again;
+  // when the Service starts the engine an install put in place (its own,
+  // a press's, or one that outlived the Service before it), each bar reads
+  // the versions and its stream again.
   readonly property bool installing: !!(session && session.installRunning)
   readonly property bool autoInstalling: installing && !!session.installAuto
   readonly property string shownStage: session ? String(session.installStage || "") : ""
   readonly property string installOutcome: session ? String(session.pressOutcome || "") : ""
   readonly property string autoState: session ? String(session.autoState || "") : ""
   readonly property int installSeq: session ? session.installSeq : 0
-  onInstallSeqChanged: {
-    if (root.installSeq === 0) return
+  readonly property int engineSeq: session ? (session.engineSeq || 0) : 0
+  onInstallSeqChanged: if (root.installSeq !== 0) statusProc.running = true
+  onEngineSeqChanged: {
+    if (root.engineSeq === 0) return
     statusProc.running = true
-    if (root.autoState === "done" || Agent.installFound(root.installOutcome)) {
-      root.streamDamaged = false   // repaired: the latch lifts
-      root.checkAgain()
-    }
+    root.streamDamaged = false   // repaired: the latch lifts
+    root.checkAgain()
   }
   function installEngine() {
     if (root.session && typeof root.session.installEngine === "function") root.session.installEngine()

@@ -5,7 +5,7 @@
   "version": "0.3.3",
   "author": "Extreme Labs",
   "license": "MIT",
-  "description": "Splits your Wi-Fi from your ISP, hop by hop. Latency, jitter and loss on both legs of your connection, with history, outage detection and speed tests. Enabling Nexthop downloads its engine (about 10 MB) from hopsense.net and runs it as your user. No account; readings stay here.",
+  "description": "Splits your Wi-Fi from your ISP, hop by hop. Latency, jitter and loss on both legs of your connection, with history, outage detection and speed tests. Enabling Nexthop downloads its engine (about 10 MB) from hopsense.net and runs it as your user. No account; readings stay here. A HopSense you already run is read instead, and keeps its own account and uploads.",
   "homepage": "https://github.com/x3me/omarchy-nexthop",
   "repository": "https://github.com/x3me/omarchy-nexthop",
   "keywords": [
@@ -38,7 +38,8 @@
       "settingsCarried": false,
       "defaultsFor": "",
       "trayTold": false,
-      "installTold": false
+      "installTold": false,
+      "checksOffNote": false
     },
     "schema": [
       {
@@ -94,6 +95,13 @@
         "label": "Told what the engine is",
         "defaultValue": false,
         "description": "The plugin's own memory: the panel has said, once, which engine runs, where it came from and how to turn it off or remove it. Written by the panel."
+      },
+      {
+        "key": "checksOffNote",
+        "type": "boolean",
+        "label": "0.2's speed checks off carried",
+        "defaultValue": false,
+        "description": "The plugin's own memory: Nexthop 0.2's speed checks were off, so the engine's regular speed-check interval was set to 24 hours, which the panel's note says until it is dismissed. Written by the panel."
       }
     ]
   }

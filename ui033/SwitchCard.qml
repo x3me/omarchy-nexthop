@@ -104,7 +104,9 @@ Column {
   readonly property string switchTip: "Lighter on this computer: 0.60 % of a core where nexthopd "
     + "took 4.36 %, measured side by side on one laptop.\n\n"
     + (card.panel.checksOffCarried
-       ? "Speed checks: once a day, as close to off as the engine allows (Nexthop 0.2's were off).\n\n" : "")
+       ? "Regular speed-check interval: 24 hours, the engine's longest (Nexthop 0.2's checks were off). "
+         + "It still checks on its first run, after a move to another network or Wi-Fi band, and again "
+         + "to confirm a low result.\n\n" : "")
     + "Nexthop 0.2's history stays on disk, untouched and not carried over: "
     + card.panel.tildePath(card.panel.stateDir) + "."
     + (card.engineLine !== "" ? "\n\n" + card.engineLine : "")
@@ -118,7 +120,7 @@ Column {
       width: parent.width - switchInfo.implicitWidth - Style.space(12)
       text: (card.panel.source === "hopsense" ? "HopSense keeps its own history" : "History starts fresh")
         + (card.panel.planCarried !== "" ? " · " + card.panel.planCarried : "")
-        + (card.panel.checksOffCarried ? " · speed checks once a day" : "")
+        + (card.panel.checksOffCarried ? " · regular speed-check interval: 24 hours" : "")
     }
     Text {
       id: switchInfo
@@ -191,17 +193,30 @@ Column {
     onExited: function (code, status) { card.copyState = code === 0 ? "copied" : "failed" }
   }
 
-  // The engine's receipt: one line, the rest behind its (i).
+  // The engine's receipt: one line, the rest behind its (i). Where it came
+  // from is what is installed now (agent.js receiptOrigin, from the bar's
+  // `install-engine status`): the pinned build by its digest, or another
+  // one kept as it is, never claimed as the download it was not. Removing
+  // the plugin and deleting the engine's history are two steps, the second
+  // optional and only once nothing uses its files: the README's Remove.
   readonly property string engineVersion: card.panel.live && card.panel.live.agent_version
     ? String(card.panel.live.agent_version) : ""
+  readonly property var versions: card.panel.hostWidget ? card.panel.hostWidget.engineVersions : null
+  readonly property string origin: Agent.receiptOrigin(card.versions)
   readonly property string receiptTip: "Nexthop's engine" + (card.engineVersion ? " " + card.engineVersion : "")
-    + ": HopSense's open-source agent built under Nexthop's name, from hopsense.net, the one "
-    + "build this Nexthop pins, checked against its SHA-256 before it ran. It runs as your "
-    + "user while the shell runs, measures this computer's connection and checks its speed "
-    + "on a schedule; no account, and its readings stay here.\n\n"
+    + ": HopSense's open-source agent built under Nexthop's name"
+    + (card.origin === "pinned"
+       ? ", the one build this Nexthop pins, from hopsense.net, checked against its SHA-256 before it ran."
+       : card.origin === "kept"
+         ? ". The build installed here (" + card.versions.installed + ") was already here and is kept as it is: "
+           + "not the one this Nexthop pins (" + card.versions.pinned + ")."
+         : ".")
+    + " It runs as your user while the shell runs, measures this computer's connection and checks "
+    + "its speed on a schedule; no account, and its readings stay on this computer.\n\n"
     + "Turn it off: omarchy plugin disable io.github.x3me.nexthop\n"
-    + "Remove it: omarchy plugin remove io.github.x3me.nexthop, then\n"
-    + "rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine"
+    + "Remove it: omarchy plugin remove io.github.x3me.nexthop\n"
+    + "Its history stays until you delete it, once nothing uses it: Remove in Nexthop's README, "
+    + "github.com/x3me/omarchy-nexthop#remove"
   Item {
     width: parent.width
     visible: card.receipt

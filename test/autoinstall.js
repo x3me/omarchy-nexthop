@@ -6,16 +6,26 @@
 // ever; the decision under its lock) is test/install_engine.js's. Here:
 // the Service is the one owner (every press through it), the automatic run
 // is asked once a session and only with 0.2 retired and HopSense's lock
-// positively free, it looks again only after "offline" and "busy", the
-// engine starts after 0.2's retirement is asked again, a stale completion
-// starts nothing, and a damaged engine is the press's.
+// positively free, it looks again only after "offline" and "busy", every
+// attempt that waited asks both gates again, the engine starts after 0.2's
+// retirement is asked again, a stale completion starts nothing, and a
+// damaged engine is the press's.
+//
+// Then a world (the disk, the lock, the claim, the transfers, a gate on
+// the download, Services that come and go): an install begun by one
+// Service and outliving it (a reload) is adopted by the next, whichever
+// comes first of its launch that finds nothing and the install's end, once
+// the install ended before the next Service's look, after its busy, or
+// minutes later; and the same with a mismatch, a disable or removal, a
+// changed pin, a late 0.2 lock and HopSense.
 
 const UI = require("./ui");
 const load = (f, names) => new Function(UI.read(f) + "\nreturn {" + names.map((n) => n + ": " + n).join(", ") + "};")();
 const L = load("sessionlogic.js", ["initialState", "onStart", "onRetired", "onProbe", "onExit", "onTimer",
-  "onInstalled", "installEngine", "useHopSense", "useEngine", "restartEngine"]);
+  "onInstalled", "onProgress", "installEngine", "useHopSense", "useEngine", "restartEngine", "WATCH_MAX_MS", "watchMs"]);
 const A = load("agent.js", ["engineExit", "engineBackoff", "retireFacts", "autoNext", "autoWords", "installFound",
-  "installOutcome", "installWords", "installStageWords", "waitingWords", "AUTO_OFFLINE_MS", "AUTO_BUSY_MS", "INSTALL_EXITS"]);
+  "installOutcome", "installWords", "installStageWords", "waitingWords", "progressFacts", "AUTO_OFFLINE_MS",
+  "AUTO_BUSY_ROUNDS", "INSTALL_EXITS"]);
 
 let checks = 0;
 const problems = [];
@@ -53,7 +63,15 @@ function start(retire, probe) {
   const acts = [].concat(L.onStart(s), L.onRetired(s, 1, held, 0), L.onProbe(s, "free", 0));
   check(count(acts, "install") === 0 && count(acts, "start") === 0, "0.2 not confirmed gone (its lock held): no install, no start", acts);
   const later = L.onRetired(s, 0, clean, 0);
-  check(count(later, "install", { auto: true }) === 1 && count(later, "start") === 1, "once confirmed gone: the install, and the start", later);
+  check(count(later, "install") === 0 && count(later, "probe") === 1 && count(later, "start") === 1,
+    "once confirmed gone: the start, and HopSense's lock asked again (its first answer is old now)", later);
+  const p = L.onProbe(s, "free", 0);
+  check(count(p, "install", { auto: true }) === 1, "free now: the install", p);
+  const s2 = L.initialState(true);
+  [].concat(L.onStart(s2), L.onRetired(s2, 1, held, 0), L.onProbe(s2, "free", 0), L.onRetired(s2, 0, clean, 0));
+  const h = L.onProbe(s2, "held", 0);
+  check(count(h, "install") === 0 && s2.auto.state === "stopped" && s2.auto.outcome === "hopsense",
+    "HopSense started while 0.2's lock held it back: nothing run", { h, auto: s2.auto });
 }
 {
   const s = L.initialState(false);
@@ -106,13 +124,33 @@ function start(retire, probe) {
   check(count(b, "start") === 1, "started once it is gone", b);
 }
 for (const o of ["up-to-date", "kept"]) {
-  const { s } = start();
-  const a = installed(s, o);
-  check(count(a, "start") === 0 && count(a, "retire") === 0 && count(a, "installLater") === 0 && s.auto.state === "current",
-    `${o}: nothing more (the engine started beside it)`, a);
+  // The engine started beside it: which build it runs is asked, and only
+  // a build no longer current is started again.
+  for (const [said, restarts] of [["current", false], ["other", true], ["unknown", false]]) {
+    const { s } = start();
+    const a = installed(s, o);
+    check(count(a, "start") === 0 && count(a, "retire") === 0 && count(a, "installLater") === 0 && count(a, "look") === 1
+      && s.auto.state === "current", `${o}: the engine running is asked which build it runs`, a);
+    let b = L.onProgress(s, { running: false, stage: "", last: null, engine: said }, 2000);
+    if (said === "unknown") {
+      check(count(b, "look") === 1, `${o}, cannot be told: asked once more`, b);
+      b = L.onProgress(s, { running: false, stage: "", last: null, engine: said }, 4000);
+      check(count(b, "look") === 0 && s.compare === null, `${o}, still cannot be told: left as it is`, b);
+    }
+    check((count(b, "retire") === 1) === restarts, `${o}, ${said}: ` + (restarts ? "started again on the current build, after 0.2's retirement" : "no bounce"), b);
+    if (restarts) {
+      const c = L.onRetired(s, 0, clean, 0);
+      check(count(c, "stop") === 1 && s.startAfterStop, `${o}, other: stopped, to start on the current one`, c);
+      const e = exit(s, 0);
+      check(count(e, "start") === 1 && s.engineSeq === 1, `${o}, other: started on it; the bars read again`, e);
+      const d = L.onProgress(s, { running: false, stage: "", last: null, engine: "other" }, 9000);
+      check(count(d, "retire") === 0, `${o}: never twice a session`, d);
+    }
+  }
 }
 {
-  // Offline: looked at again (no download), 1, 5, 30 minutes, then every 30.
+  // Offline: looked at again (no download), 1, 5, 30 minutes, then every
+  // 30; each look asks 0.2's retirement and HopSense's lock again first.
   const { s } = start();
   const waits = [];
   for (let i = 0; i < 5; i++) {
@@ -121,33 +159,90 @@ for (const o of ["up-to-date", "kept"]) {
     waits.push(later ? later.ms : -1);
     check(s.auto.state === "held", "offline: held, the press offered with the reason");
     const t = L.onTimer(s, "install", 0);
-    check(count(t, "install", { auto: true }) === 1, "the look goes to the script again (which downloads only once a pin)", t);
+    check(count(t, "install") === 0 && count(t, "retire") === 1 && s.auto.state === "checking", "the look asks 0.2's retirement again first", t);
+    const r = L.onRetired(s, 0, clean, 0);
+    check(count(r, "install") === 0 && count(r, "probe") === 1, "then HopSense's lock", r);
+    const p = L.onProbe(s, "free", 0);
+    check(count(p, "install", { auto: true }) === 1, "then the script again (which downloads only once a pin)", p);
   }
   check(JSON.stringify(waits) === JSON.stringify([60000, 300000, 1800000, 1800000, 1800000]), "offline: 1, 5, 30 minutes, then every 30", waits);
   check(/Waiting for a network/.test(A.autoWords({ state: "held", outcome: "offline", again: 300000 })), "said: waiting for a network");
 }
-{
-  // Busy (another shell installing): the winner looked for, three times.
+for (const [what, setup, outcome] of [
+  ["HopSense started", (s) => L.onProbe(s, "held", 0), "hopsense"],
+  ["HopSense's lock not known", (s) => L.onProbe(s, "unknown", 0), "unknown"]]) {
+  // Offline at the start, then HopSense starts before the network comes
+  // back: the deferred attempt runs nothing, so it spends no claim.
   const { s } = start();
-  const waits = [];
-  for (let i = 0; i < 4; i++) {
-    const a = installed(s, "busy");
-    const later = a.find((x) => x.do === "installLater");
-    waits.push(later ? later.ms : -1);
-    L.onTimer(s, "install", 0);
+  installed(s, "offline");
+  L.onTimer(s, "install", 0);
+  L.onRetired(s, 0, clean, 0);
+  const a = setup(s);
+  check(count(a, "install") === 0 && s.auto.state === "stopped" && s.auto.outcome === outcome && A.autoWords(s.auto) !== "",
+    `${what} during the wait: nothing run, said, the press left`, { a, auto: s.auto });
+}
+{
+  // A foreign 0.2 lock appears during the wait: nothing until it is gone.
+  const { s } = start();
+  installed(s, "offline");
+  L.onTimer(s, "install", 0);
+  const blocked = L.onRetired(s, 1, held, 0);
+  check(count(blocked, "probe") === 0 && count(blocked, "install") === 0 && s.auto.state === "checking", "0.2's lock held at the look: nothing", blocked);
+  const gone = L.onRetired(s, 0, clean, 0);
+  check(count(gone, "probe") === 1, "gone again: HopSense's lock asked, then the script", gone);
+}
+{
+  // A press settles a wait: found, the wait ends; not found, a timer that
+  // went off while it ran goes on.
+  const { s } = start();
+  installed(s, "offline");
+  L.installEngine(s);
+  check(L.onTimer(s, "install", 0).length === 0 && s.auto.due === true, "the wait's timer during a press: held for the press's end");
+  const f = installed(s, "no-network");
+  check(count(f, "retire") === 1 && s.auto.state === "checking", "the press failed: the wait goes on, gates first", f);
+  const t = start();
+  installed(t.s, "offline");
+  L.installEngine(t.s);
+  L.onTimer(t.s, "install", 0);
+  const g = installed(t.s, "done");
+  check(count(g, "installCancel") === 1 && t.s.auto.state === "current" && !t.s.auto.due && count(g, "retire") === 0,
+    "the press installed it: the wait ends, nothing more by itself", g);
+}
+{
+  // Busy (another install, perhaps one begun before a reload): watched to
+  // its end through the script's whole bound, often at first, then rarely;
+  // then asked again under the lock, gates first.
+  const { s } = start();
+  const a = installed(s, "busy");
+  check(s.auto.state === "waiting" && s.watch && count(a, "look") === 1 && count(a, "installLater") === 0, "busy: the other install watched", a);
+  let now = 0, looks = 0, last = null;
+  while (s.watch && now < 2 * L.WATCH_MAX_MS) {
+    const l = (last || a).find((x) => x.do === "look");
+    now += l.ms;
+    looks++;
+    last = L.onProgress(s, { running: true, stage: "downloading", last: null, engine: "" }, now);
   }
-  check(JSON.stringify(waits) === JSON.stringify([5000, 15000, 45000, -1]) && s.auto.state === "stopped",
-    "busy: the winner looked for after 5, 15 and 45 s, then the press", { waits, state: s.auto.state });
+  check(s.auto.state === "stopped" && s.auto.outcome === "busy" && now > L.WATCH_MAX_MS && now < L.WATCH_MAX_MS + 60000 && looks < 60,
+    "held past the bound (15 minutes and one): the press, after a few dozen looks", { now, looks, state: s.auto.state });
+  check(L.watchMs(0) === 2000 && L.watchMs(60000) === 10000 && L.watchMs(300000) === 30000, "looks every 2 s, then 10, then 30");
   const t = start();
   installed(t.s, "busy");
-  L.onTimer(t.s, "install", 0);
-  const won = installed(t.s, "up-to-date");
-  check(count(won, "start") === 0 && t.s.auto.state === "current", "the winner's engine current: nothing more to fetch", won);
+  L.onProgress(t.s, { running: true, stage: "checking", last: null, engine: "" }, 2000);
+  check(t.s.stage === "checking", "the stage the other install is at is shown");
+  const free = L.onProgress(t.s, { running: false, stage: "", last: { code: 0, word: "done" }, engine: "" }, 4000);
+  check(count(free, "retire") === 1 && t.s.auto.state === "checking" && !t.s.watch, "the lock free: gates asked again, then the script", free);
+  const u = start();
+  for (let i = 0; i < A.AUTO_BUSY_ROUNDS; i++) {
+    installed(u.s, "busy");
+    L.onProgress(u.s, { running: false }, 1);
+    L.onRetired(u.s, 0, clean, 0);
+    L.onProbe(u.s, "free", 0);
+  }
+  installed(u.s, "busy");
+  check(u.s.auto.state === "stopped", "busy again and again: the press, after " + A.AUTO_BUSY_ROUNDS + " rounds", u.s.auto);
 }
-// The download tool's name is test/repo.js's to find, so its outcome is
-// built from parts here.
-for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-served", "failed", "disk-full", "no-" + "cu" + "rl", "no-tool",
-                 "arch-not-supported", "unpinned"]) {
+for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-served", "failed", "disk-full", A.INSTALL_EXITS[4], "no-tool",
+                 "arch-not-supported", "unpinned", "removed"]) {
   const { s } = start();
   const a = installed(s, o);
   check(count(a, "installLater") === 0 && count(a, "install") === 0 && s.auto.state === "stopped", `${o}: the press's, never tried again by itself`, a);
@@ -194,19 +289,307 @@ for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-serv
     && A.installStageWords("checking") === "Checking the download" && A.installStageWords("installing") === "Installing",
     "the stages, as the card says them, no percentage");
   check(A.installWords("done") === "Waiting for first reading", "then waiting for the first reading");
-  for (const [code, word] of [[13, "offline"], [14, "repair"], [15, "kept"], [16, "tried"]])
+  for (const [code, word] of [[13, "offline"], [14, "repair"], [15, "kept"], [16, "tried"], [17, "removed"]])
     check(A.INSTALL_EXITS[code] === word && A.installWords(word) !== A.installWords("failed"), `exit ${code} is ${word}, with words of its own`);
   const w = A.waitingWords("missing", "engine", "missing", "installing");
   check(w && w.head === "INSTALLING THE ENGINE" && !w.mark, "the bar while it installs: no mark, nothing for the person to do", w);
+  const v = A.waitingWords("missing", "engine", "missing", "waiting");
+  check(v && v.head === "INSTALLING THE ENGINE" && !v.mark, "and while it watches an install begun before a reload", v);
+  check(!/downloaded/.test(A.installWords("tried")), "tried: said as tried, never as downloaded", A.installWords("tried"));
+  const f = A.progressFacts("running yes\nstage downloading\nlast 0 done\nengine other\n");
+  check(f.running === true && f.stage === "downloading" && f.last.code === 0 && f.engine === "other", "progress read", f);
+  const g = A.progressFacts("running maybe\nstage sleeping\nengine x\n");
+  check(g.running === null && g.stage === "" && g.engine === "", "progress: nothing believed that is not one of its words", g);
   check(A.waitingWords("missing", "engine", "missing", "stopped").mark === "Set up", "after it stopped: Set up, the press");
+}
+
+// ---- a world: installs that outlive their Service ---------------------------------------------------
+// The disk (current, the claims, the lock and its stage), the transfers
+// counted, a gate on the download, and Services run as Session.qml runs
+// them: each action carried out with the delays of the real helpers, a
+// destroyed Service's timers and callbacks dropped, its engine ended with
+// it and its install left running (spawned). bin/agent's launch execs
+// current, or exits 127 with none; an engine started while HopSense
+// holds its lock gives way (exit 4).
+const older = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] < y[i]; } return false; };
+function makeWorld(o) {
+  const w = Object.assign({ now: 0, q: [], seq: 0, current: null, claims: new Set(), lock: null, transfers: 0,
+    hopsense: false, foreign: false, online: true, mismatch: false, removed: false, gate: null, launchMs: 30 }, o || {});
+  w.at = (t, fn) => w.q.push({ t, n: w.seq++, fn });
+  w.run = (until) => {
+    for (;;) {
+      w.q.sort((a, b) => a.t - b.t || a.n - b.n);
+      if (!w.q.length || w.q[0].t > until) break;
+      const e = w.q.shift();
+      w.now = e.t;
+      e.fn();
+    }
+    w.now = Math.max(w.now, until);
+  };
+  w.release = () => { const g = w.gate; w.gate = null; if (g) g(); };
+  // bin/install-engine, as the logic sees it: decided under the lock 40 ms
+  // after it is asked; a download held on the gate; the waiter told at the
+  // end, if its Service is still there.
+  w.script = (auto, pin, done) => w.at(w.now + 40, () => {
+    if (w.lock) return done(12);
+    if (w.current === pin) return done(3);
+    if (auto) {
+      if (w.current && !older(w.current, pin)) return done(15);
+      if (!w.online) return done(13);
+      if (w.claims.has(pin)) return done(16);
+      w.claims.add(pin);
+    }
+    w.lock = { stage: "downloading" };
+    w.transfers += 1;
+    w.gate = () => {
+      const code = w.removed ? 17 : w.mismatch ? 6 : 0;
+      if (code === 0) w.current = pin;
+      w.lock = null;
+      done(code);
+    };
+  });
+  w.service = (pin) => {
+    const v = { s: L.initialState(true), alive: true, timers: {}, engine: null, launches: 0, ran: [], busy: {}, pin: pin || "0.1.98" };
+    const act = (acts) => { if (v.alive) for (const a of acts) one(a); };
+    const later = (key, ms, fn) => {
+      const id = ++w.seq;
+      v.timers[key] = id;
+      w.at(w.now + ms, () => { if (v.alive && v.timers[key] === id) { delete v.timers[key]; fn(); } });
+    };
+    const ended = (code, startedAt) => act(L.onExit(v.s, code, w.now - startedAt, w.now, (c) => A.engineExit(c, false), A.engineBackoff));
+    function one(a) {
+      if (a.do === "retire" && !v.busy.retire) {
+        v.busy.retire = true;
+        w.at(w.now + 50, () => { v.busy.retire = false; if (v.alive) act(L.onRetired(v.s, w.foreign ? 1 : 0, w.foreign ? held : clean, w.now)); });
+      } else if (a.do === "probe" && !v.busy.probe) {
+        v.busy.probe = true;
+        w.at(w.now + 20, () => { v.busy.probe = false; if (v.alive) act(L.onProbe(v.s, w.hopsense ? "held" : "free", w.now)); });
+      } else if (a.do === "start" && !v.engine) {
+        const e = { build: null, startedAt: w.now };
+        v.engine = e;
+        v.launches += 1;
+        // bin/agent looks for current first, and is seen to end later.
+        let found = null;
+        w.at(w.now + Math.min(5, w.launchMs), () => { found = w.current; });
+        w.at(w.now + w.launchMs, () => {
+          if (v.engine !== e) return;
+          if (!found) { v.engine = null; ended(127, e.startedAt); return; }
+          if (w.hopsense) { v.engine = null; ended(4, e.startedAt); return; }
+          e.build = found;
+          v.ran.push(found);
+        });
+      } else if (a.do === "stop" && v.engine) {
+        const e = v.engine;
+        v.engine = null;
+        w.at(w.now + 10, () => ended(0, e.startedAt));
+      } else if (a.do === "install" && !v.busy.install) {
+        v.busy.install = true;
+        w.script(a.auto, v.pin, (code) => { v.busy.install = false; if (v.alive) act(L.onInstalled(v.s, A.installOutcome(code), w.now, A.autoNext, A.installFound)); });
+      } else if (a.do === "installLater") later("install", a.ms, () => act(L.onTimer(v.s, "install", w.now)));
+      else if (a.do === "installCancel") delete v.timers.install;
+      else if (a.do === "look") later("look", Math.max(1, a.ms), () => w.at(w.now + 10, () => {
+        if (!v.alive) return;
+        const e = v.engine;
+        act(L.onProgress(v.s, { running: !!w.lock, stage: w.lock ? w.lock.stage : "", last: null,
+          engine: e ? (e.build === null ? "unknown" : e.build === w.current ? "current" : "other") : "" }, w.now));
+      }));
+      else if (a.do === "lookCancel") delete v.timers.look;
+      else if (a.do === "later") later("later", a.ms, () => act(L.onTimer(v.s, a.what, w.now)));
+      else if (a.do === "cancel") delete v.timers.later;
+    }
+    v.begin = () => act(L.onStart(v.s));
+    // A reload or a disable: the engine ends with it, the install does not.
+    v.destroy = () => { v.alive = false; v.timers = {}; v.engine = null; };
+    v.measuring = () => !!(v.engine && v.engine.build && v.engine.build === w.current && v.s.engine === "running");
+    return v;
+  };
+  return w;
+}
+// A Service that claimed the download and is held in it, then destroyed.
+function reloadMidDownload(o) {
+  const w = makeWorld(o);
+  const a = w.service();
+  a.begin();
+  w.run(1000);
+  check(w.lock && w.transfers === 1 && a.s.auto.state === "installing", "the first Service is in its download", { lock: w.lock, auto: a.s.auto });
+  a.destroy();
+  return w;
+}
+const measuredOnce = (b, w, label, extra) => check(w.transfers === 1 && b.measuring() && b.ran.length === 1 && b.s.engineSeq >= 1
+  && b.ran[0] === w.current, label, Object.assign({ transfers: w.transfers, launches: b.launches, ran: b.ran, engine: b.s.engine,
+  auto: b.s.auto, seq: b.s.engineSeq }, extra || {}));
+
+// A fresh computer: the install ends before the new Service's own look
+// (no busy), after its busy, and minutes later; and the order of the
+// launch that finds nothing against the install's end, both ways.
+{
+  const w = reloadMidDownload();
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 135);   // B's launch has found nothing; its script not yet asked under the lock
+  check(b.s.engine === "missing", "B's launch found no engine (127)", b.s.engine);
+  w.release();
+  w.run(w.now + 5000);
+  measuredOnce(b, w, "the install ended before B's lock: up to date, and B starts it, once");
+}
+for (const [label, after] of [["seconds", 30000], ["minutes (past 65 s)", 300000], ["near the bound", 840000]]) {
+  const w = reloadMidDownload();
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 2000);
+  check(b.s.engine === "missing" && b.s.auto.state === "waiting" && b.s.watch, "B: no engine, and the lock busy: watched", b.s.auto);
+  const looksBefore = w.seq;
+  w.run(w.now + after);
+  check(b.launches === 1, "nothing started while it downloads");
+  w.release();
+  w.run(w.now + 40000);
+  measuredOnce(b, w, `the install ended ${label} after B's busy: B starts it, once, with no press`);
+}
+{
+  // The other order: the install's end is read before B's launch finds
+  // nothing (a slow launch).
+  const w = reloadMidDownload({ launchMs: 400 });
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 75);   // B's probe answered: its launch and its script both asked
+  w.release();         // the install ends before B's lock is tried
+  w.run(w.now + 100);
+  check(b.s.auto.state === "current" && b.s.engine === "running", "B's script said up to date while its launch was still under way", b.s);
+  w.run(w.now + 5000);
+  check(b.launches === 2, "the launch found nothing (127), then one start", b.launches);
+  measuredOnce(b, w, "the 127 after the up to date: B starts it, once");
+}
+{
+  // An update: the old build runs in B (started from current before the
+  // switch); the install ends after B's busy, or before B's lock.
+  for (const [label, release] of [["after B's busy", 2000], ["between B's launch and its lock", 20]]) {
+    const w = reloadMidDownload({ current: "0.1.97" });
+    const b = w.service();
+    b.begin();
+    if (release === 20) {
+      w.run(w.now + 75 + w.launchMs);   // B's engine runs the old build; B's script not yet decided
+      check(b.engine && b.engine.build === "0.1.97", "B runs the old build", b.engine);
+      w.release();
+    } else {
+      w.run(w.now + release);
+      check(b.s.auto.state === "waiting" && b.engine && b.engine.build === "0.1.97", "B runs the old build, and watches the install", b.s.auto);
+      w.release();
+    }
+    w.run(w.now + 60000);
+    check(w.transfers === 1 && b.measuring() && b.engine.build === "0.1.98" && JSON.stringify(b.ran) === JSON.stringify(["0.1.97", "0.1.98"]),
+      `an update ending ${label}: B's old build is started again on the new one, once`, { ran: b.ran, auto: b.s.auto });
+  }
+  // The engine already current: an up to date at every start bounces nothing.
+  const w = makeWorld({ current: "0.1.98" });
+  const b = w.service();
+  b.begin();
+  w.run(60000);
+  check(b.measuring() && b.launches === 1 && w.transfers === 0 && b.s.engineSeq === 0, "an ordinary start: one launch, no install, no bounce",
+    { launches: b.launches, seq: b.s.engineSeq });
+}
+{
+  // A mismatch: the one download failed; the next Service starts nothing
+  // and offers the press; no second transfer.
+  const w = reloadMidDownload({ mismatch: true });
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 2000);
+  w.release();
+  w.run(w.now + 60000);
+  check(w.transfers === 1 && !w.current && b.s.auto.state === "stopped" && b.s.auto.outcome === "tried" && b.launches === 1
+    && b.s.engine === "missing", "a mismatch: B starts nothing, says tried, and the press is left", b.s.auto);
+}
+{
+  // Disabled during the download: it finishes, and nothing starts it
+  // until a Service does; then it is not bounced.
+  const w = reloadMidDownload();
+  w.release();
+  w.run(w.now + 60000);
+  check(w.current === "0.1.98" && w.transfers === 1, "disabled: the download finished on its own, and nothing ran it");
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 60000);
+  check(b.measuring() && b.launches === 1 && b.s.engineSeq === 0, "enabled again: started once, as at any start", { launches: b.launches });
+  // Removed during it: nothing put in place, and no Service left.
+  const r = reloadMidDownload({ removed: true });
+  r.release();
+  r.run(r.now + 60000);
+  check(!r.current && r.transfers === 1, "removed: nothing put in place");
+}
+{
+  // The plugin updated during the download to a newer pin: B fetches its
+  // own pin once (one transfer a pin), and starts it.
+  const w = reloadMidDownload();
+  const b = w.service("0.1.99");
+  b.begin();
+  w.run(w.now + 2000);
+  w.release();
+  w.run(w.now + 20000);
+  check(w.transfers === 2 && w.current === "0.1.98" && w.lock, "a changed pin: B's own download, after the first one's end", { t: w.transfers, current: w.current });
+  w.release();
+  w.run(w.now + 20000);
+  check(b.measuring() && b.engine.build === "0.1.99" && JSON.stringify(b.ran) === JSON.stringify(["0.1.99"]), "and B starts its own pin, once", b.ran);
+}
+{
+  // A 0.2 lock that appears during the download: nothing starts until it
+  // is gone, then once.
+  const w = reloadMidDownload();
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 2000);
+  w.foreign = true;
+  w.release();
+  w.run(w.now + 30000);
+  check(b.ran.length === 0 && b.launches === 1, "0.2's lock held at the install's end: nothing started", { launches: b.launches, engine: b.s.engine });
+  w.foreign = false;
+  w.run(w.now + 120000);
+  measuredOnce(b, w, "0.2's lock gone: started, once");
+}
+{
+  // HopSense starts during the download: nothing more is run by itself;
+  // the engine in place is started once, and gives way to HopSense.
+  const w = reloadMidDownload();
+  const b = w.service();
+  b.begin();
+  w.run(w.now + 2000);
+  w.hopsense = true;
+  w.release();
+  w.run(w.now + 60000);
+  check(w.transfers === 1 && b.s.auto.outcome === "hopsense" && b.s.engine === "yielded" && b.launches === 2 && b.ran.length === 0,
+    "HopSense at the install's end: nothing run, the engine in place started once and gave way", { auto: b.s.auto, engine: b.s.engine, launches: b.launches });
+}
+{
+  // Offline at the start, HopSense started before the network came back:
+  // the claim is not spent.
+  const w = makeWorld({ online: false });
+  const b = w.service();
+  b.begin();
+  w.run(5000);
+  check(b.s.auto.state === "held" && w.claims.size === 0, "offline: held, nothing claimed");
+  w.hopsense = true;
+  w.online = true;
+  w.run(w.now + 120000);
+  check(w.claims.size === 0 && w.transfers === 0 && b.s.auto.outcome === "hopsense", "HopSense at the look: nothing claimed, nothing fetched", b.s.auto);
 }
 
 // ---- Session.qml carries it out -----------------------------------------------------------------------
 {
   const code = (f) => UI.read(f).split("\n").map((l) => l.replace(/^\s*\/\/.*$/, "")).join("\n");
   const session = code("Session.qml");
-  check(/installer\.command = a\.auto \? \["sh", root\.pluginDir \+ "\/bin\/install-engine", "auto"\]\s*: \["sh", root\.pluginDir \+ "\/bin\/install-engine"\]/.test(session),
-    "the automatic run is install-engine auto, a press's install-engine alone");
+  check(/installer\.command = \["sh", root\.pluginDir \+ "\/bin\/install-engine", "spawn", a\.auto \? "auto" : "press"\]/.test(session),
+    "every install is spawned: in a session of its own, which a reload does not end");
+  check(!/installer\.running = false/.test(session) && /Component\.onDestruction: \{\s*root\.alive = false/.test(session)
+    && /function act\(actions\) \{\s*if \(!root\.alive\) return/.test(session)
+    && /function installEnded\(outcome\) \{\s*if \(!root\.alive\) return/.test(session),
+    "a Service going away stops no install, and starts nothing from what it was waiting on");
+  check(/looker\.command = \["sh", root\.pluginDir \+ "\/bin\/install-engine", "progress"\]\s*\.concat\(typeof pid === "number" && pid > 0 \? \[String\(pid\)\] : \[\]\)/.test(session)
+    && /var pid = engine\.running \? engine\.processId : null/.test(session)
+    && /Logic\.onProgress\(root\.st, Agent\.progressFacts\(code === 0 \? looker\.out : ""\), Date\.now\(\)\)/.test(session)
+    && /onRunningChanged: if \(!running && !looker\.exitedSeen\) root\.act\(Logic\.onProgress/.test(session),
+    "progress is read with the engine's own pid, and a look that never ran still answers");
+  check(/root\.installRunning = !!root\.st\.install \|\| !!root\.st\.watch/.test(session) && /root\.installStage = root\.st\.stage/.test(session)
+    && /root\.engineSeq = root\.st\.engineSeq/.test(session), "the bars see a watched install as one under way, and each engine an install put in place");
   check(/root\.act\(Logic\.onInstalled\(root\.st, outcome, Date\.now\(\), Agent\.autoNext, Agent\.installFound\)\)/.test(session)
     && /onRunningChanged: if \(!running && !installer\.exitedSeen\) root\.installEnded\("failed"\)/.test(session),
     "an install's end, or a start that never happened, goes to the logic");
@@ -215,8 +598,10 @@ for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-serv
     "the install looks again on a timer of its own, never the engine's or retirement's");
   check(/root\.installSeq \+= 1/.test(session), "each end counted, for the bars to read again");
   const bar = code("BarWidget.qml");
-  check(/onInstallSeqChanged: \{[\s\S]{0,120}?statusProc\.running = true/.test(bar) && !/id: installProc/.test(bar),
+  check(/onInstallSeqChanged: if \(root\.installSeq !== 0\) statusProc\.running = true/.test(bar) && !/id: installProc/.test(bar),
     "each bar reads its versions again after an install, and runs none itself");
+  check(/onEngineSeqChanged: \{\s*if \(root\.engineSeq === 0\) return\s*statusProc\.running = true\s*root\.streamDamaged = false[^\n]*\n\s*root\.checkAgain\(\)/.test(bar),
+    "and its stream again when the Service starts an engine an install put in place");
 }
 
 if (problems.length) {

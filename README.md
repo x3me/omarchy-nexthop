@@ -75,7 +75,8 @@ launch.
 ## Install
 
 **Enabling Nexthop downloads its engine (about 10 MB) from hopsense.net and
-runs it as your user. No account; readings stay here.**
+runs it as your user. No account; readings stay here.** (A HopSense you
+already run is read instead, and keeps its own account and uploads.)
 
 ```bash
 omarchy plugin add https://github.com/x3me/omarchy-nexthop.git --enable
@@ -92,13 +93,23 @@ on the plugin starts the engine with your desktop.
 
 It downloads once: a failed download, or one that did not match its digest,
 is not tried again by itself, and the panel offers *Install Nexthop's
-engine* with the reason. With no network it waits, and looks again. A
+engine* with the reason. With no network it waits, and looks again after
+1, 5 and 30 minutes, then every 30. A
 damaged engine is never replaced by itself either: the panel offers
 *Install engine again*. To stop it, disable or remove the plugin (below).
 
+The download runs on its own, so a reload of the shell while it runs (a
+theme change, another plugin added) does not cut it short: the shell that
+comes back shows it under way and starts the engine when it is done.
+Disabled meanwhile, it finishes and nothing starts the engine until
+Nexthop is enabled again; removed meanwhile, nothing is put in place.
+
 If you already run [HopSense](https://hopsense.net) itself, Nexthop reads
 it instead and installs nothing: one of the two measures at a time
-(below). Nexthop needs HopSense 0.1.96 or later.
+(below). That is decided as your desktop shell starts; a HopSense started
+later finds Nexthop's engine giving way to it. A HopSense you have
+connected to a service goes on sending its readings there, as before:
+Nexthop only reads them. Nexthop needs HopSense 0.1.96 or later.
 
 Requirements: `wl-copy` for *Copy report*, `git` for the daily update
 notice, and `curl` and `sha256sum` for the engine's install. All are on a
@@ -174,11 +185,12 @@ What the plugin puts on your computer, and everything it does with it.
   newer engine, or one built otherwise, is kept as it is; a failed update
   keeps the engine you had, and the panel offers *Update engine*.
 - **Removing it.** `omarchy plugin remove io.github.x3me.nexthop` stops it
-  with the plugin (disabling the plugin does too). Then, once
-  `pgrep -af /nexthop-engine/` prints nothing, its files go with
-  `rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine`.
-  Not before: a running engine holds a lock in its state folder, and
-  removing the folder under it would let a second engine start beside it.
+  with the plugin (disabling the plugin does too). The engine and its
+  history stay in their two folders until you delete them, which is a
+  second, optional step, safe only once nothing uses them: see
+  [Remove](#remove). Not before: a running engine holds a lock in its
+  state folder, an install holds one in the engine's, and removing a
+  folder under either would let a second one start beside it.
 - **From source instead.** Build HopSense's agent from its public
   repository at the commit exported for that release, with
   `HOPSENSE_BRAND=nexthop-engine`, as HopSense's own build notes describe,
@@ -194,7 +206,12 @@ and back in, then open Nexthop. (The update to 0.3.0 left the shell running
 **Before you update:** the update installs Nexthop's engine by itself
 (about 10 MB) once 0.2's `nexthopd` has stopped, and your history so far
 stays where it is, separate from the new engine's. If 0.2's speed checks
-were off, the engine's are set to once a day, as close to off as it allows.
+were off, the engine's regular speed-check interval is set to 24 hours,
+its longest; it still checks on its first run, after a move to another
+network or Wi-Fi band, and again to confirm a low result. That is carried
+on an update straight from 0.2. An update that went through 0.3.0, 0.3.1
+or 0.3.2 carried your settings then, without it, and the interval stays
+as it is now: set it in the Settings tab.
 
 The first time the new plugin runs:
 
@@ -372,7 +389,7 @@ Seven scripts in `bin/`, each plain POSIX sh:
 | script | what it does |
 |---|---|
 | `bin/agent` | runs the session's source, `engine` (`~/.local/share/nexthop-engine/current`) or `hopsense` (your own `hopsense-agent`), with fixed arguments, or exits 127 when that one is not there; never the other instead; the engine only when its file is the build its folder names (else 65, nothing run), hashed at each `run` and otherwise once |
-| `bin/install-engine` | `auto` from the plugin's service at each desktop start: decides under its lock (no engine at all: installs; an intact older build: updates; anything else is left for a press), waits with no network, and fetches a pinned build by itself once ever; with no arguments on a press of *Install Nexthop's engine*, *Install engine again* or *Update engine*: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before; `status` says what is pinned and installed, and whether the installed file is intact |
+| `bin/install-engine` | `spawn auto` from the plugin's service at each desktop start: decides under its lock (no engine at all: installs; an intact older build: updates; anything else is left for a press), waits with no network, and fetches a pinned build by itself once ever; `spawn press` on a press of *Install Nexthop's engine*, *Install engine again* or *Update engine*: downloads the one engine it pins, by its SHA-256, with curl over HTTPS into a private folder, checks it before it is used, and makes it current by one rename, keeping the one before. Either runs in a session of its own, holding its lock to the end, so a reload of the shell does not end it; it starts nothing. `progress` says whether an install runs, its stage and its last result (and, given the engine's pid, whether it runs the current build), for the service; `status` says what is pinned and installed, and whether the installed file is intact |
 | `bin/nexthop-retire` | stops Nexthop 0.2's `nexthopd` and turns off its unit, by identity, waits until it has exited, then tries 0.2's own lock with a shared, non-blocking flock (exit 1 if one would not stop, or the lock is still held, cannot be tried, or cannot be proven absent: no engine starts until neither is so); run at every shell start, and finds nothing once done |
 | `bin/hopsense-running` | says whether HopSense's agent holds its own lock (through `bin/lock-held`) |
 | `bin/lock-held` | names the pid holding a lock file, from the kernel's table of locks, taking nothing, creating nothing, following no link (a listing can miss a lock, so its `free` is never taken as proof where it matters) |
@@ -382,14 +399,23 @@ Seven scripts in `bin/`, each plain POSIX sh:
 ## Remove
 
 ```bash
-omarchy plugin remove io.github.x3me.nexthop       # stops the engine
-pgrep -af /nexthop-engine/                          # must print nothing before the next line
-rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine   # the engine and its history
+omarchy plugin remove io.github.x3me.nexthop       # the plugin; the engine stops with it
+```
+
+That leaves the engine and its history in two folders. Deleting them is a
+second step, optional, and only once nothing uses them: an install under
+way holds the engine folder's lock (15 minutes at most), and the engine
+holds its own until it has stopped. Wait for both, then delete:
+
+```bash
+flock ~/.local/share/nexthop-engine/.lock true                # waits for an install under way
+while pgrep -u "$USER" -x nexthop-engine >/dev/null; do sleep 1; done   # waits for the engine to stop
+rm -r ~/.local/share/nexthop-engine ~/.local/state/nexthop-engine        # the engine and its history
 ```
 
 Its live readings, in `$XDG_RUNTIME_DIR/nexthop-engine/`, are in memory
 only and go at the next boot (or `rm -r "$XDG_RUNTIME_DIR/nexthop-engine"`
-once nothing prints above).
+after the wait above).
 
 Remove the plugin first: while Nexthop is enabled, an engine folder
 removed under it is installed again at the next desktop start.

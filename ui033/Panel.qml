@@ -114,7 +114,6 @@ Panel {
     root.writeQueue = []
     root.carrying = false
     root.planCarried = ""
-    root.checksOffCarried = false
     // A report asked under the source before is not copied, or said.
     root.reportState = ""
     root.reportGen = -1
@@ -556,9 +555,12 @@ Panel {
   // carried over"), else "": the switch-over note claims only that. A half
   // the engine already had is kept and not claimed.
   property string planCarried: ""
-  // 0.2's speed checks off, carried as once a day (agent.js
-  // checksOffCarried), once every write of the carry succeeded.
-  property bool checksOffCarried: false
+  // 0.2's speed checks off, carried as a 24-hour interval (agent.js
+  // checksOffCarried), once every write of the carry succeeded: remembered
+  // on the bar entry (`checksOffNote`), so the note still says it when the
+  // carry ran with the panel closed and the shell restarted before it was
+  // opened; said for the engine only.
+  readonly property bool checksOffCarried: source === "engine" && settingOf("checksOffNote", false) === true
   readonly property bool liveHasSettings: !!(live && live.settings)
   function maybeCarry() {
     if (Agent.carryDue(root.agentReady, root.source, root.live ? root.live.settings : null,
@@ -594,7 +596,7 @@ Panel {
         if (failed) return
         root.writeSetting("settingsCarried", true)
         root.planCarried = planWords
-        root.checksOffCarried = offWords
+        if (offWords) root.writeSetting("checksOffNote", true)
       })
     }
   }

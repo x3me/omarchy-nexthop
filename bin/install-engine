@@ -7,6 +7,22 @@
 # `install-engine status` says what is pinned and what is installed, and
 # changes nothing.
 #
+# The plugin's Service starts an install as `install-engine spawn auto` (or
+# `spawn press`): the install runs in a session of its own, with nothing of
+# the shell's on its input or output, so a reload of the shell, which ends
+# the Service and the processes it tracks, never ends a download half way;
+# the waiter it leaves attached returns the install's exit code while the
+# Service lives. The install holds its lock to the end and leaves its stage
+# (`.stage`) and its result (`.result`, "<code> <word>") beside the
+# versions, which `install-engine progress` reads (`running yes|no`, `stage
+# <word>`, `last <code> <word>`), for its own Service and for one started
+# later; `progress <pid>` also says whether the engine running as that pid
+# is the current build (`engine current`), another installed one (`engine
+# other`) or cannot be told (`engine unknown`). An install that outlives
+# the plugin, or whose folder was removed under it, puts nothing in place
+# (`removed`); one that outlives only the Service (a reload, the plugin
+# disabled) finishes, and starts nothing: only a Service starts the engine.
+#
 # `auto` acts only on what it is sure of, decided under the lock (so a
 # press or another shell that finished first is seen, never overwritten):
 # no engine at all (no `current`, no version folders) is installed; an
@@ -33,17 +49,17 @@
 # one before is kept as well. Nothing here needs root, writes outside
 # ~/.local/share/nexthop-engine, or installs a service.
 #
-# The panel runs it with no arguments, `auto` or `status` (fixed argv, as
-# bin/agent), and reads one word a line from stdout: the stage it is at
-# (downloading, checking, installing), then the result, which the exit code
-# repeats:
+# The panel runs it as `spawn auto`, `spawn press`, `progress [<pid>]` or
+# `status` (fixed argv, as bin/agent); run by hand, with no arguments or
+# `auto`, it prints one word a line: the stage it is at (downloading,
+# checking, installing), then the result, which the exit code repeats:
 #
 #   0 done                1 failed               2 usage
 #   3 up-to-date          4 no-curl              5 no-network
 #   6 checksum-mismatch   7 arch-not-supported   8 disk-full
 #   9 not-served         10 no-tool             11 unpinned
 #  12 busy               13 offline             14 repair
-#  15 kept               16 tried
+#  15 kept               16 tried              17 removed
 #
 # 13 to 16 come only from `auto`, before anything is fetched: the press is
 # the person's, and is never held back by them.
@@ -73,9 +89,29 @@ readonly ASSETS=https://hopsense.net/updates/assets
 readonly NEED_KB=32768
 
 say() { printf '%s\n' "$1"; }
+# Once the lock is held (`locked`), the stage and the result are also left
+# beside the versions, written whole by one rename, for `progress`.
+locked=""
+# ours: the lock this run holds is still the engine folder's (no /proc:
+# taken as so). A folder removed under a run, or made again by another
+# install, is never written to by it.
+ours() { [ ! -e "/proc/$$/fd/9" ] || [ "$root/.lock" -ef "/proc/$$/fd/9" ]; }
+leave() {   # leave <file> <text>
+  [ -n "$locked" ] || return 0
+  ours || return 0
+  printf '%s\n' "$2" > "$root/.$1.$$" 2>/dev/null && mv -f "$root/.$1.$$" "$root/.$1" 2>/dev/null
+  rm -f "$root/.$1.$$" 2>/dev/null
+}
+stage() { say "$1"; leave stage "$1"; }
 finish() {   # finish <code> <word> <sentence>
+  if [ -n "$locked" ] && ! ours; then
+    locked=""
+    [ "$1" = 0 ] || set -- 17 removed "the engine's folder was removed while it was installed; nothing was put in place"
+  fi
   printf 'install-engine: %s\n' "$3" >&2
   say "$2"
+  leave result "$1 $2"
+  [ -z "$locked" ] || rm -f "$root/.stage" 2>/dev/null
   exit "$1"
 }
 
@@ -126,14 +162,38 @@ folder_of() {
   printf '%s' "${d##*/}"
 }
 
+usage() { finish 2 usage "takes no arguments, auto, spawn auto|press, progress [<pid>] or status"; }
+pid=""
 case $# in
   0) mode=install ;;
   1) case $1 in
        status) mode=status ;;
+       progress) mode=progress ;;
        auto) mode=auto ;;
-       *) finish 2 usage "takes no arguments, auto or status" ;;
+       *) usage ;;
      esac ;;
-  *) finish 2 usage "takes no arguments, auto or status" ;;
+  2) case $1 in
+       progress)
+         case $2 in '' | *[!0-9]*) usage ;; esac
+         mode=progress
+         pid=$2 ;;
+       spawn)
+         case $2 in
+           auto) set -- auto ;;
+           press) set -- ;;
+           *) finish 2 usage "spawn takes auto or press" ;;
+         esac
+         # In a session of its own, with nothing of the caller's on its
+         # input or output (a closed pipe would end it by SIGPIPE);
+         # `--wait` keeps an attached waiter that returns its exit code.
+         # With no setsid, it runs here, attached, as before.
+         if command -v setsid >/dev/null 2>&1; then
+           exec setsid --fork --wait sh "$0" "$@" </dev/null >/dev/null 2>&1
+         fi
+         exec sh "$0" "$@" </dev/null >/dev/null 2>&1 ;;
+       *) usage ;;
+     esac ;;
+  *) usage ;;
 esac
 case ${HOME:-} in
   /*) [ -d "$HOME" ] || finish 1 failed "the home folder $HOME does not exist" ;;
@@ -154,6 +214,44 @@ case $machine in
   aarch64 | arm64) PIN=$SHA256_AARCH64 ;;
   *) PIN="" ;;
 esac
+
+if [ "$mode" = progress ]; then
+  # Reads three small files and tries the lock shared, without waiting;
+  # creates nothing.
+  running=no
+  if [ -f "$root/.lock" ] && [ ! -L "$root/.lock" ] && command -v flock >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
+    sh -c 'exec 9<"$1" || exit 0; flock -n -s 9 || exit 75' sh "$root/.lock" 2>/dev/null
+    [ $? -eq 75 ] && running=yes
+  fi
+  say "running $running"
+  if [ "$running" = yes ] && [ -f "$root/.stage" ] && [ ! -L "$root/.stage" ]; then
+    w=$(head -c 64 "$root/.stage" 2>/dev/null | head -n 1)
+    case $w in downloading | checking | installing) say "stage $w" ;; esac
+  fi
+  if [ -f "$root/.result" ] && [ ! -L "$root/.result" ]; then
+    r=$(head -c 64 "$root/.result" 2>/dev/null | head -n 1)
+    case $r in [0-9]" "[a-z]* | [0-9][0-9]" "[a-z]*) say "last $r" ;; esac
+  fi
+  if [ -n "$pid" ]; then
+    # The file that process runs, against the one current names, both
+    # whole paths: a build replaced under it (" (deleted)") is still the
+    # folder it ran from. Anything that is not a file of the versions (the
+    # shell still checking it, a process gone, no /proc) cannot be told.
+    e=unknown
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || exe=""
+    exe=${exe% (deleted)}
+    cur=$(readlink -f "$current" 2>/dev/null) || cur=""
+    vd=$(readlink -f "$versions" 2>/dev/null) || vd=""
+    if [ -n "$exe" ] && [ -n "$cur" ] && [ "$exe" = "$cur" ]; then
+      e=current
+    elif [ -n "$exe" ] && [ -n "$vd" ]; then
+      case $exe in "$vd"/*/nexthop-engine) e=other ;; esac
+    fi
+    say "engine $e"
+  fi
+  exit 0
+fi
 
 if [ "$mode" = status ]; then
   if pinned "$PIN"; then
@@ -254,6 +352,7 @@ chmod 700 "$root" 2>/dev/null
 # their switches.
 exec 9>"$root/.lock" || finish 1 failed "could not open $root/.lock"
 flock -n 9 || finish 12 busy "another install of the engine is running"
+locked=1
 
 # ---- what is current now ---------------------------------------------------------
 # Read once, before anything is fetched or changed: it is the one kept as
@@ -269,7 +368,18 @@ fi
 # shell that got here first is what is read.
 # older <a> <b>: version a is before b, each three numbers; false when
 # either is not.
+# triple <v>: three numbers and two dots, nothing else.
+triple() {
+  case $1 in
+    '' | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+  esac
+  t_r=${1#*.}
+  case $t_r in *.*) ;; *) return 1 ;; esac
+  case ${t_r#*.} in *.*) return 1 ;; esac
+  return 0
+}
 older() {
+  triple "$1" && triple "$2" || return 1
   o_a=$1; o_b=$2
   for o_n in 1 2 3; do
     o_x=${o_a%%.*}; o_y=${o_b%%.*}
@@ -311,7 +421,19 @@ fi
 # ---- already here? -------------------------------------------------------------
 # The pinned build in place and current: nothing to do. In place, checked,
 # and not current (the version kept from before): made current again.
+# The bytes are not enough: a file that cannot be run (bin/agent exits
+# 127 for one) is never made or kept current as if it could. `auto` leaves
+# whatever runs now in place and says `repair`; a press makes it
+# executable again, or says it could not.
 if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
+  if [ ! -x "$root/$target" ]; then
+    [ "$mode" = auto ] && finish 14 repair "Nexthop's engine $VERSION is here but cannot be run; press Install engine again"
+    chmod 755 "$root/$target" 2>/dev/null && [ -x "$root/$target" ] \
+      || finish 1 failed "could not make Nexthop's engine $VERSION executable again"
+    if [ "$old" = "$target" ]; then
+      finish 0 "done" "Nexthop's engine $VERSION can be run again"
+    fi
+  fi
   if [ "$old" = "$target" ]; then
     finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
   fi
@@ -349,7 +471,7 @@ net_guard() {
 claim() {
   c=$root/.auto-$PIN
   if [ -e "$c" ] || [ -L "$c" ]; then
-    finish 16 tried "Nexthop's engine $VERSION was downloaded by itself once already; press Install to try again"
+    finish 16 tried "Nexthop's engine $VERSION was tried by itself once already; press Install to try again"
   fi
   t=$root/.auto-$PIN.$$
   if ! { printf 'auto %s\n' "$VERSION" > "$t"; } 2>/dev/null || ! mv -f "$t" "$c" 2>/dev/null; then
@@ -374,7 +496,7 @@ file=$stage/nexthop-engine
 # failure, not a page saved as the engine; never more than 64 MB; given up
 # when it cannot connect in 20 s, crawls under 2 KB/s for a minute or runs
 # past 15 minutes. -q first: no ~/.curlrc adds an option of its own.
-say downloading
+stage downloading
 curl -q --silent --show-error --fail --proto =https --proto-redir =https --tlsv1.2 \
   --location --max-redirs 3 --max-filesize 67108864 \
   --connect-timeout 20 --speed-limit 2048 --speed-time 60 --max-time 900 \
@@ -393,7 +515,7 @@ case $rc in
 esac
 
 # ---- the check, before it is used for anything ------------------------------------------
-say checking
+stage checking
 if ! digest_ok "$file"; then
   rm -f "$file"
   finish 6 checksum-mismatch "the download does not match Nexthop's engine $VERSION's checksum; deleted, nothing changed"
@@ -402,7 +524,7 @@ fi
 # ---- in place, only now ------------------------------------------------------------------
 # Started once from the private folder to say its version: a build for
 # another machine, or a broken one, is refused here and changes nothing.
-say installing
+stage installing
 chmod 755 "$file" || finish 1 failed "could not make the engine executable"
 if command -v timeout >/dev/null 2>&1; then
   said=$(timeout 10 "$file" --version 2>/dev/null </dev/null) || said=""
@@ -414,6 +536,14 @@ set -f
 set -- $said
 set +f
 [ "${2:-}" = "$VERSION" ] || finish 1 failed "the engine did not say it is $VERSION; nothing changed"
+# ---- still wanted? -----------------------------------------------------------------------
+# A download outlives the Service that asked for it (a reload, the plugin
+# disabled: it finishes, and only a Service starts the engine), but not
+# the plugin: removed while it ran, or its folder removed (and perhaps made
+# again by another install) under the lock this run holds, nothing is put
+# in place, and the folder that is there now is not touched.
+[ -f "$0" ] || finish 17 removed "Nexthop was removed while its engine downloaded; nothing was put in place"
+ours || finish 17 removed "the engine's folder was removed while it downloaded; nothing was put in place"
 rm -rf "${root:?}/versions/$VERSION-$PIN"
 mv "$stage" "$root/versions/$VERSION-$PIN" || {
   roomy "$root" || no_room "$root"

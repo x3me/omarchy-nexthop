@@ -25,6 +25,12 @@ import "sessionlogic.js" as Logic
 //   itself, and this file never stops it for that), an exit 5, an engine
 //   that names one of its arguments as unknown, one whose bytes fail their
 //   digest, or none installed, not again until a press.
+// - install the engine (bin/install-engine `spawn auto|press`): the install
+//   runs in a session of its own, holding its lock to the end, so a reload
+//   that ends this Service, and the waiter it tracks, never ends it; its
+//   stage, whether another holds the lock, and which build the engine runs
+//   are read from `install-engine progress`. Only this Service starts the
+//   engine, never the install.
 // An external HopSense is never signalled.
 //
 // The Service's copy (`supervise`) is the one owner of the source: the bar
@@ -61,9 +67,11 @@ Item {
   property real startedAt: 0
   // Installing the engine, this Service's alone (every bar only watches):
   // the automatic run's state, outcome and next look (sessionlogic's auto,
-  // agent.js autoNext); whether an install runs and which kind; the stage
-  // the script says; the last press's outcome; and a count of finished
-  // installs, for the bars to read their versions and stream again.
+  // agent.js autoNext); whether an install runs (this Service's, or one it
+  // watches) and which kind; its stage; the last press's outcome; a count
+  // of finished installs, for the bars to read the versions again; and a
+  // count of engines an install put in place and this Service started,
+  // for the bars to read their stream again.
   property string autoState: ""
   property string autoOutcome: ""
   property real autoAgain: -1
@@ -72,6 +80,10 @@ Item {
   property string installStage: ""
   property string pressOutcome: ""
   property int installSeq: 0
+  property int engineSeq: 0
+  // Gone with the shell's reload or the plugin's disable: nothing it was
+  // waiting on starts anything once it is being destroyed.
+  property bool alive: true
 
   function publish() {
     root.source = root.st.source
@@ -83,12 +95,15 @@ Item {
     root.autoState = root.st.auto.state
     root.autoOutcome = root.st.auto.outcome
     root.autoAgain = root.st.auto.again
-    root.installRunning = !!root.st.install
-    root.installAuto = !!(root.st.install && root.st.install.auto)
+    root.installRunning = !!root.st.install || !!root.st.watch
+    root.installAuto = !!(root.st.install && root.st.install.auto) || !!root.st.watch
+    root.installStage = root.st.stage
     root.pressOutcome = root.st.lastPress
+    root.engineSeq = root.st.engineSeq
   }
 
   function act(actions) {
+    if (!root.alive) return
     for (var i = 0; i < actions.length; i++) {
       var a = actions[i]
       if (a.do === "retire") { if (!retire.running) retire.running = true }
@@ -100,15 +115,15 @@ Item {
       else if (a.do === "orphans") { if (!orphans.running) orphans.running = true }
       else if (a.do === "install") {
         if (!installer.running) {
-          root.installStage = ""
           installer.exitedSeen = false
-          installer.command = a.auto ? ["sh", root.pluginDir + "/bin/install-engine", "auto"]
-                                     : ["sh", root.pluginDir + "/bin/install-engine"]
+          installer.command = ["sh", root.pluginDir + "/bin/install-engine", "spawn", a.auto ? "auto" : "press"]
           installer.running = true
         }
       }
       else if (a.do === "installLater") { installLater.interval = a.ms; installLater.restart() }
       else if (a.do === "installCancel") installLater.stop()
+      else if (a.do === "look") { lookLater.interval = Math.max(1, a.ms); lookLater.restart() }
+      else if (a.do === "lookCancel") lookLater.stop()
       else if (a.do === "cancel") later.stop()
       else if (a.do === "later") { later.what = a.what; later.interval = a.ms; later.restart() }
       else if (a.do === "log") { if (root.supervise) console.info("nexthop: " + a.text) }
@@ -165,25 +180,51 @@ Item {
     }
   }
 
-  // bin/install-engine, automatic (`auto`) or a press's, one at a time.
+  // bin/install-engine `spawn auto|press`, one at a time: the waiter, whose
+  // exit is the install's. It prints nothing (the install's output is its
+  // own), and ending it ends no install.
   Process {
     id: installer
     property bool exitedSeen: false
-    stdout: SplitParser {
-      splitMarker: "\n"
-      onRead: function (line) {
-        var stage = Agent.installStage(line)
-        if (stage !== "") root.installStage = stage
-      }
-    }
     onExited: function (code, status) { installer.exitedSeen = true; root.installEnded(Agent.installOutcome(code)) }
     // A script that never started has no exit (Quickshell): a failure.
     onRunningChanged: if (!running && !installer.exitedSeen) root.installEnded("failed")
   }
   function installEnded(outcome) {
-    root.installStage = ""
+    if (!root.alive) return
     root.act(Logic.onInstalled(root.st, outcome, Date.now(), Agent.autoNext, Agent.installFound))
     root.installSeq += 1
+  }
+  // `install-engine progress`, with the engine's pid while it runs: reads
+  // three small files and tries the lock shared; changes nothing.
+  Process {
+    id: looker
+    property string out: ""
+    property bool exitedSeen: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: looker.out = text
+    }
+    onExited: function (code, status) {
+      looker.exitedSeen = true
+      root.act(Logic.onProgress(root.st, Agent.progressFacts(code === 0 ? looker.out : ""), Date.now()))
+    }
+    // One that never started still answers (nothing said), so a watch
+    // goes on to its bound rather than stopping here.
+    onRunningChanged: if (!running && !looker.exitedSeen) root.act(Logic.onProgress(root.st, Agent.progressFacts(""), Date.now()))
+  }
+  Timer {
+    id: lookLater
+    repeat: false
+    onTriggered: {
+      if (looker.running) return
+      looker.out = ""
+      looker.exitedSeen = false
+      var pid = engine.running ? engine.processId : null
+      looker.command = ["sh", root.pluginDir + "/bin/install-engine", "progress"]
+        .concat(typeof pid === "number" && pid > 0 ? [String(pid)] : [])
+      looker.running = true
+    }
   }
   Timer {
     id: installLater
@@ -223,10 +264,14 @@ Item {
     root.act(Logic.onStart(root.st))
   }
   onSuperviseChanged: root.st.supervise = root.supervise
+  // The engine ends with this Service; an install does not (its waiter
+  // goes, the install it waits on finishes on its own, and the next
+  // Service watches it).
   Component.onDestruction: {
+    root.alive = false
     later.stop()
     installLater.stop()
+    lookLater.stop()
     if (engine.running) engine.running = false
-    if (installer.running) installer.running = false
   }
 }
