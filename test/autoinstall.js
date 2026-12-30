@@ -390,6 +390,9 @@ for (const o of ["done", "up-to-date"]) {
   check(f.running === true && f.stage === "downloading" && f.last.code === 0 && f.engine === "other", "progress read", f);
   const g = A.progressFacts("running maybe\nstage sleeping\nengine x\n");
   check(g.running === null && g.stage === "" && g.engine === "", "progress: nothing believed that is not one of its words", g);
+  const h = A.progressFacts("last 6 done\ncurrent maybe\n");
+  check(h.last === null && h.current === null && A.progressFacts("last 6 checksum-mismatch\ncurrent yes\n").current === true,
+    "progress: a result whose word is not its code's, or a current that is neither yes nor no, is not believed", h);
   check(A.waitingWords("missing", "engine", "missing", "stopped").mark === "Set up", "after it stopped: Set up, the press");
 }
 
