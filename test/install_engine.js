@@ -946,13 +946,16 @@ for (const [rc, code, word] of [
     const hh = home();
     fs.mkdirSync(eroot(hh), { recursive: true });
     fs.writeFileSync(path.join(eroot(hh), ".result"), "0 done\n");
+    fs.writeFileSync(path.join(eroot(hh), ".stage"), "downloading\n");
     const holder = spawn(REAL.flock, [path.join(eroot(hh), ".lock"), REAL.sleep, "2"]);
     spawnSync(REAL.sleep, ["0.4"]);
     const x = run(local, { home: hh, args: ["auto"] });
     holder.kill();
-    return { x, result: fs.readFileSync(path.join(eroot(hh), ".result"), "utf8") };
+    const st = path.join(eroot(hh), ".stage");
+    return { x, result: fs.readFileSync(path.join(eroot(hh), ".result"), "utf8"), stage: fs.existsSync(st) ? fs.readFileSync(st, "utf8") : null };
   })();
   check(busyRun.x.code === 12 && busyRun.result === "0 done\n", "a busy run leaves the winner's result as it was", JSON.stringify(busyRun.result));
+  check(busyRun.stage === "downloading\n", "and the stage of the install under way", JSON.stringify(busyRun.stage));
   const u = run(local, { args: ["spawn", "now"] });
   check(u.code === 2, "spawn takes auto or press", describe(u));
 }
