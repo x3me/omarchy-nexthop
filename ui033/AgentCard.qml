@@ -45,9 +45,17 @@ Column {
   readonly property string haveVersion: panel.live && panel.live.agent_version
     ? String(panel.live.agent_version) : ""
 
-  // The install button's run, as the bar entry keeps it.
+  // The install button's run, or the session's own (host.autoInstalling),
+  // as the bar entry keeps them.
   readonly property bool installing: host ? host.installing === true : false
-  readonly property string installStage: host ? String(host.installStage || "") : ""
+  readonly property string installStage: host ? String(host.shownStage || "") : ""
+  readonly property bool autoInstalling: !!(host && host.autoInstalling)
+  // Why the session's own install is holding back or stopped, with when it
+  // tries again (agent.js autoWords); "" when there is nothing to say.
+  readonly property string autoLine: host && !installing && host.session
+    ? Agent.autoWords({ state: String(host.session.autoState || ""), outcome: String(host.session.autoOutcome || ""),
+                        again: host.session.autoAgain })
+    : ""
   readonly property string installOutcome: host ? String(host.installOutcome || "") : ""
   readonly property bool installFailed: installOutcome !== "" && !Agent.installFound(installOutcome)
 
@@ -148,6 +156,8 @@ Column {
       if (card.source === "engine") {
         if (card.installOutcome === "done" && card.status === "not-running")
           return Agent.installWords("done")
+        if (card.autoInstalling)
+          return Agent.autoWords({ state: "installing" })
         if (card.needsInstall)
           return "Measures this computer's connection."
         if (card.damaged)
@@ -202,6 +212,8 @@ Column {
         : card.damaged && !card.engineBehind
           ? "󰇚 Install engine again"   // nf-md-download
           : "󰇚 Update engine"   // nf-md-download
+      // While the session installs it, no second press.
+      visible: !card.autoInstalling
       active: !card.installing
       onActivated: if (card.host) card.host.installEngine()
     }
@@ -211,21 +223,22 @@ Column {
       id: installAside
       objectName: "install-aside"
       small: true
-      x: installButton.width + Style.space(12)
+      x: installButton.visible ? installButton.width + Style.space(12) : 0
       y: lineCount > 1 ? 0 : (installButton.height - implicitHeight) / 2
       width: parent.width - x
       wrapMode: Text.WordWrap
       text: card.installing
         ? (Agent.installStageWords(card.installStage) || "Starting…")
         : (card.installOutcome !== "" ? Agent.installWords(card.installOutcome)
+           : card.autoLine !== "" ? card.autoLine
            : "About 10 MB")
-      color: card.installFailed ? card.panel.warnTone
+      color: card.installFailed || (card.autoLine !== "" && card.installOutcome === "") ? card.panel.warnTone
         : (card.installing ? card.panel.fg : card.panel.dim)
     }
     // Where it comes from and what it is, behind an (i) beside the size.
     Text {
       id: installInfo
-      readonly property bool idle: !card.installing && card.installOutcome === ""
+      readonly property bool idle: !card.installing && card.installOutcome === "" && card.autoLine === ""
       visible: idle
       textFormat: Text.PlainText
       x: installAside.x + installAside.contentWidth + Style.space(8)
@@ -241,8 +254,9 @@ Column {
         width: Math.min(implicitWidth, Style.space(360))
         text: "Nexthop's engine: HopSense's open-source agent, built under Nexthop's name. "
           + "From hopsense.net, the one build this Nexthop pins, checked against its SHA-256 "
-          + "before it is used. Installed for your user: no account, no root. Nothing is "
-          + "downloaded until you press."
+          + "before it is used. Installed for your user: no account, no root. Nexthop "
+          + "installs it by itself when enabled, except on a phone's hotspot, a metered "
+          + "connection or offline, where it waits for this press."
       }
     }
   }

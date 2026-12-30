@@ -10,7 +10,8 @@
 //   { do: "probe" }                ask whether HopSense's agent holds its lock
 //   { do: "start" } / { do: "stop" }   the engine
 //   { do: "orphans" }              ask bin/engine-orphans who holds the engine's lock
-//   { do: "later", what, ms }      a timer: what is "start" or "retire"
+//   { do: "later", what, ms }      a timer: what is "start", "retire" or "install"
+//   { do: "install" }              run `bin/install-engine auto`
 //   { do: "cancel" }               drop the pending timer
 //   { do: "log", text }            one line in the shell's log
 //
@@ -36,6 +37,14 @@
 //   shell is still closing is waited for); after LOCK_TRIES tries the holder
 //   is named and left alone, so no lock is retried for ever; anything else
 //   is started again with backoff, for ever.
+// - Since 0.3.3 an engine missing, or too old for its options, is
+//   installed by the session itself, once a session (`install-engine
+//   auto`: the pinned build, checked as a press's is, never on a phone's
+//   hotspot, a metered link or offline), then started; an outcome that may
+//   pass is tried again on agent.js autoNext's waits, a digest mismatch
+//   never by itself. Only from the supervising session, with the engine
+//   the source and nexthopd confirmed gone (the engine would not have run
+//   otherwise). A damaged engine still waits for the press.
 
 var LOCK_TRIES = 6;          // exit 3s in a row before the holder is named
 var RETIRE_AGAIN_MS = 60000; // nexthopd not gone yet: look again
@@ -57,8 +66,15 @@ function initialState(supervise) {
         startedAt: 0,
         stopping: false,
         startAfterStop: false,
+        // The session's own install: state "" (none yet) | installing |
+        // held | failed | stopped | done (agent.js autoNext), its last
+        // outcome, the tries made, and the wait before the next (ms, -1).
+        auto: { state: "", outcome: "", tries: 0, again: -1 },
     };
 }
+
+// Exits after which the session installs the engine by itself, once.
+var AUTO_FOR = ["missing", "incompatible"];
 
 function _set(s, src, acts) {
     if (src === s.source) return;
@@ -147,6 +163,10 @@ function onExit(s, code, ranMs, now, engineExit, backoff) {
     if (ranMs > 60000) _reset(s);
     if (AT_REST.indexOf(why) >= 0) {
         s.engine = why;
+        if (AUTO_FOR.indexOf(why) >= 0 && s.supervise && s.source === "engine" && s.auto.state === "") {
+            s.auto.state = "installing";
+            acts.push({ do: "log", text: "no engine it can run (" + why + "): installing the pinned one" }, { do: "install" });
+        }
         return acts;
     }
     if (why === "waiting") {
@@ -187,9 +207,37 @@ function onOrphans(s, facts, backoff) {
     return acts;
 }
 
+/** The session's own install ended with `outcome` (agent.js
+ *  installOutcome). `next` is agent.js autoNext. */
+function onInstalled(s, outcome, now, next) {
+    var acts = [];
+    if (s.auto.state !== "installing") return acts;
+    s.auto.tries += 1;
+    var n = next(outcome, s.auto.tries);
+    s.auto.state = n.state;
+    s.auto.outcome = outcome;
+    s.auto.again = n.again;
+    acts.push({ do: "log", text: "installing the engine: " + outcome
+        + (n.again >= 0 ? "; again in " + Math.round(n.again / 60000) + " min" : "") });
+    if (n.state === "done") {
+        if (s.source !== "engine" || !s.supervise) return acts;
+        _reset(s);
+        if (AT_REST.indexOf(s.engine) >= 0 || s.engine === "") s.engine = "";
+        return _maybeStart(s, now, acts);
+    }
+    if (n.again >= 0) acts.push({ do: "later", what: "install", ms: n.again });
+    return acts;
+}
+
 /** A timer the session set went off. */
 function onTimer(s, what, now) {
     if (what === "retire") return [{ do: "retire" }];
+    if (what === "install") {
+        if (!s.supervise || s.source !== "engine" || AUTO_FOR.indexOf(s.engine) < 0) return [];
+        if (s.auto.state !== "held" && s.auto.state !== "failed") return [];
+        s.auto.state = "installing";
+        return [{ do: "install" }];
+    }
     if (what === "start") {
         if (s.engine !== "blocked" && s.engine !== "waiting" && s.engine !== "restarting") return [];
         s.engine = "";
@@ -202,6 +250,7 @@ function onTimer(s, what, now) {
 function useHopSense(s) {
     var acts = [];
     if (s.source === "hopsense") return acts;
+    if (s.auto.state === "held" || s.auto.state === "failed") s.auto.state = "stopped";
     if (s.engine === "running") { s.stopping = true; acts.push({ do: "stop" }); }
     acts.push({ do: "cancel" });
     _set(s, "hopsense", acts);

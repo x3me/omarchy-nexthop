@@ -900,6 +900,7 @@ var INSTALL_EXITS = {
     0: "done", 1: "failed", 2: "usage", 3: "up-to-date", 4: "no-curl",
     5: "no-network", 6: "checksum-mismatch", 7: "arch-not-supported",
     8: "disk-full", 9: "not-served", 10: "no-tool", 11: "unpinned", 12: "busy",
+    13: "metered", 14: "offline",
 };
 
 /** The stage a line of the script's output names, or "". */
@@ -944,8 +945,54 @@ function installWords(outcome) {
         "disk-full": "Not enough free disk space: the engine needs about 32 MB.",
         "unpinned": "This Nexthop came out before its engine; update the plugin.",
         "busy": "An install is already running.",
+        "metered": "Not downloaded on a phone's hotspot or a metered connection. Press to install anyway.",
+        "offline": "Waiting for the internet to download the engine.",
     };
     return words[outcome] || "The install did not finish; nothing changed.";
+}
+
+// ---- installing the engine by itself -------------------------------------------------
+//
+// From 0.3.3 the session installs the engine by itself (`install-engine
+// auto`) when it has none it can run: none installed, or one too old for
+// its options. The same script, the same pinned digest and checks as the
+// press; it holds back on a phone's hotspot, a metered connection or with
+// the internet down, and the press stays offered with the reason. After an
+// outcome that may pass (the network, the service, a busy disk), it tries
+// again after AUTO_AGAIN_MS[0], [1], [2], then not again this session; a
+// download that did not match the pinned digest, and what no wait mends
+// (another architecture, a missing tool, an unpinned plugin), are never
+// tried again by themselves.
+var AUTO_AGAIN_MS = [60000, 300000, 1800000];
+var AUTO_NEVER_AGAIN = ["checksum-mismatch", "arch-not-supported", "no-curl", "no-tool", "unpinned", "usage"];
+
+/** After an auto install's `outcome`, its `tries` so far (this one
+ *  counted): { again: ms or -1 (not by itself), state }, state one of
+ *  "done", "held" (metered, offline: the press offered), "failed" (to be
+ *  tried again), "stopped" (not by itself any more). */
+function autoNext(outcome, tries) {
+    if (installFound(outcome)) return { again: -1, state: "done" };
+    if (AUTO_NEVER_AGAIN.indexOf(outcome) >= 0) return { again: -1, state: "stopped" };
+    var n = Math.max(1, tries || 1);
+    var again = n <= AUTO_AGAIN_MS.length ? AUTO_AGAIN_MS[n - 1] : -1;
+    if (outcome === "metered" || outcome === "offline")
+        return { again: again, state: again < 0 ? "stopped" : "held" };
+    return { again: again, state: again < 0 ? "stopped" : "failed" };
+}
+
+/** The card's line about an install the session made or is holding back:
+ *  "" when there is nothing to say. `a`: { state ("" | "installing" |
+ *  "held" | "failed" | "stopped" | "done"), outcome, again (ms) }. */
+function autoWords(a) {
+    if (!a || !a.state) return "";
+    if (a.state === "installing") return "Installing Nexthop's engine \u00b7 about 10 MB";
+    if (a.state === "done") return "";
+    var w = installWords(a.outcome);
+    if (a.state === "held" || a.state === "failed") {
+        var min = typeof a.again === "number" && a.again > 0 ? Math.round(a.again / 60000) : 0;
+        return min > 0 ? w + " Tries again in " + min + (min === 1 ? " minute." : " minutes.") : w;
+    }
+    return w;
 }
 
 /** `install-engine status`: what is pinned and what is installed, each a
@@ -1094,9 +1141,13 @@ function engineBackoff(why, n) {
  *  what is missing: "Set up" before the engine is installed, "!" where it
  *  must be installed again or updated, or HopSense is gone; "" while it
  *  only waits. Each such tip names the step. */
-function waitingWords(status, source, engineState) {
+function waitingWords(status, source, engineState, autoState) {
     if (source === "") return { head: "STARTING", tip: "Nexthop: starting" };
     if (source === "engine") {
+        // The session installing the engine by itself: no step of the
+        // person's, so no mark.
+        if (autoState === "installing" && status !== "ok")
+            return { head: "INSTALLING THE ENGINE", tip: "Nexthop: installing its engine (about 10 MB)" };
         if (engineState === "old-running")
             return { head: "WAITING FOR THE OLD ENGINE", tip: "Nexthop: its old engine, nexthopd, has not stopped yet" };
         if (engineState === "elsewhere" && status !== "ok")

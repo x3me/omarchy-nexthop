@@ -59,6 +59,13 @@ Item {
   // This shell's own pid, the parent the engine is told to expect.
   readonly property var runArgs: Agent.engineRunArgs(Quickshell.processId)
   property real startedAt: 0
+  // The session's own install (sessionlogic's auto, agent.js autoNext):
+  // its state, its last outcome, the wait before the next try, and while
+  // it runs, the stage the script says.
+  property string autoState: ""
+  property string autoOutcome: ""
+  property real autoAgain: -1
+  property string autoStage: ""
 
   function publish() {
     root.source = root.st.source
@@ -67,6 +74,9 @@ Item {
     root.engineHolder = root.st.holder
     root.oldPids = root.st.oldPids
     root.retired = root.st.retire === "ok"
+    root.autoState = root.st.auto.state
+    root.autoOutcome = root.st.auto.outcome
+    root.autoAgain = root.st.auto.again
   }
 
   function act(actions) {
@@ -79,6 +89,9 @@ Item {
       }
       else if (a.do === "stop") { if (engine.running) engine.running = false }
       else if (a.do === "orphans") { if (!orphans.running) orphans.running = true }
+      else if (a.do === "install") {
+        if (!installer.running) { root.autoStage = ""; installer.exitedSeen = false; installer.running = true }
+      }
       else if (a.do === "cancel") later.stop()
       else if (a.do === "later") { later.what = a.what; later.interval = a.ms; later.restart() }
       else if (a.do === "log") { if (root.supervise) console.info("nexthop: " + a.text) }
@@ -133,6 +146,28 @@ Item {
     }
   }
 
+  // Installing the engine by itself: the same script as the press, with
+  // `auto` (no download on a phone's hotspot, a metered link or offline).
+  Process {
+    id: installer
+    property bool exitedSeen: false
+    command: ["sh", root.pluginDir + "/bin/install-engine", "auto"]
+    stdout: SplitParser {
+      splitMarker: "\n"
+      onRead: function (line) {
+        var stage = Agent.installStage(line)
+        if (stage !== "") root.autoStage = stage
+      }
+    }
+    onExited: function (code, status) { installer.exitedSeen = true; root.installEnded(Agent.installOutcome(code)) }
+    // A script that never started has no exit (Quickshell): a failure.
+    onRunningChanged: if (!running && !installer.exitedSeen) root.installEnded("failed")
+  }
+  function installEnded(outcome) {
+    root.autoStage = ""
+    root.act(Logic.onInstalled(root.st, outcome, Date.now(), Agent.autoNext))
+  }
+
   Process {
     id: engine
     command: ["sh", root.agentBin, "engine"].concat(root.runArgs)
@@ -168,5 +203,6 @@ Item {
   Component.onDestruction: {
     later.stop()
     if (engine.running) engine.running = false
+    if (installer.running) installer.running = false
   }
 }

@@ -100,6 +100,20 @@ case \${CURL_DO:-} in
   exit:*) [ -n "$out" ] && printf 'partial' > "$out"; exit "\${CURL_DO#exit:}" ;;
 esac
 `);
+// The network as `auto` asks it: ip's default routes and NetworkManager's
+// connectivity and metered flag, each set per run; unset, a home Wi-Fi.
+stub("ip", `
+case "$*" in
+  "-4 route show default") [ -n "\${FAKE_ROUTE4-default via 192.168.1.1 dev wlan0 proto dhcp}" ] && printf '%s\\n' "\${FAKE_ROUTE4-default via 192.168.1.1 dev wlan0 proto dhcp}" ;;
+  "-6 route show default") [ -n "\${FAKE_ROUTE6:-}" ] && printf '%s\\n' "$FAKE_ROUTE6" ;;
+esac
+exit 0
+`);
+stub("nmcli", `
+echo "$*" > "$STUB_LOG/nmcli.args"
+[ "\${FAKE_NM:-}" = hang ] && exec sleep 30
+printf '%s\\n' "\${FAKE_NM:-full:no (guessed)}"
+`);
 stub("uname", `
 case "$1" in
   -m) printf '%s\\n' "\${FAKE_MACHINE:-x86_64}" ;;
@@ -687,6 +701,61 @@ for (const [rc, code, word] of [
   r = ag(["engine", "ppid"]);
   check(r.status === 0 && Number(r.stdout.trim()) === process.pid,
     "agent: the engine's parent is bin/agent's caller (exec, no wrapper between)", r.stdout + " vs " + process.pid);
+}
+
+// ---- auto: never on a hotspot, a metered link or offline -------------------------------------------
+{
+  const auto = (env) => run(local, { args: ["auto"], env: Object.assign({ CURL_DO: "file:" + good.file }, env || {}) });
+  let r = auto();
+  check(r.code === 0 && JSON.stringify(r.out) === JSON.stringify(["downloading", "checking", "installing", "done"])
+    && link(r.home, "current") === target(V, good.sum), "auto: a home Wi-Fi installs as a press does", describe(r));
+  const held = (label, env, code, word) => {
+    const x = auto(env);
+    check(x.code === code && last(x) === word && x.curlArgs === null && versionsIn(x.home).length === 0 && link(x.home, "current") === null,
+      `auto: ${label}: ${word}, nothing fetched`, describe(x));
+    return x;
+  };
+  held("NetworkManager says metered", { FAKE_NM: "full:yes" }, 13, "metered");
+  held("NetworkManager guesses metered", { FAKE_NM: "full:yes (guessed)" }, 13, "metered");
+  held("an iPhone's hotspot by its gateway", { FAKE_ROUTE4: "default via 172.20.10.1 dev wlan0" }, 13, "metered");
+  held("an iPhone's hotspot, the range's last address", { FAKE_ROUTE4: "default via 172.20.10.14 dev wlan0" }, 13, "metered");
+  held("an Android hotspot", { FAKE_ROUTE4: "default via 192.168.43.1 dev wlan0" }, 13, "metered");
+  held("an Android USB tether", { FAKE_ROUTE4: "default via 192.168.42.129 dev usb0" }, 13, "metered");
+  held("a Windows hotspot", { FAKE_ROUTE4: "default via 192.168.137.1 dev wlan0" }, 13, "metered");
+  held("no route at all", { FAKE_ROUTE4: "" }, 14, "offline");
+  held("NetworkManager: no internet", { FAKE_NM: "none:no" }, 14, "offline");
+  held("NetworkManager: a sign-in page", { FAKE_NM: "portal:no (guessed)" }, 14, "offline");
+  held("NetworkManager: limited", { FAKE_NM: "limited:no" }, 14, "offline");
+  r = auto({ FAKE_ROUTE4: "default via 172.20.10.16 dev wlan0" });
+  check(r.code === 0, "auto: 172.20.10.16 is past the iPhone range: installs", describe(r));
+  r = auto({ FAKE_ROUTE4: "", FAKE_ROUTE6: "default via fe80::1 dev wlan0 proto ra" });
+  check(r.code === 0, "auto: an IPv6-only route is a network: installs", describe(r));
+  r = auto({ FAKE_NM: "unknown:no (guessed)" });
+  check(r.code === 0, "auto: connectivity not checked (unknown) is no reason to hold back", describe(r));
+  r = auto({ FAKE_NM: "full:no" });
+  check(r.code === 0, "auto: metered no: installs", describe(r));
+  r = auto({ FAKE_NM: "hang" });
+  check(r.code === 0, "auto: a NetworkManager that hangs is no answer, bounded: installs", describe(r));
+  r = run(local, { args: ["auto"], env: { CURL_DO: "file:" + good.file, PATH: tools } });
+  check(r.code === 4, "auto: with neither ip nor nmcli on PATH (nor curl here), the guard holds nothing back", describe(r));
+  // The press is never held back by them.
+  r = run(local, { env: { CURL_DO: "file:" + good.file, FAKE_NM: "full:yes" } });
+  check(r.code === 0 && link(r.home, "current") === target(V, good.sum), "a press on a metered link installs: it is the person's", describe(r));
+  r = run(local, { env: { CURL_DO: "file:" + good.file, FAKE_ROUTE4: "default via 172.20.10.1 dev wlan0" } });
+  check(r.code === 0, "a press on a hotspot installs", describe(r));
+  // Already in place and current: auto changes nothing and asks nothing.
+  const h = home();
+  run(local, { home: h, env: { CURL_DO: "file:" + good.file } });
+  r = run(local, { home: h, args: ["auto"], env: { FAKE_NM: "full:yes" } });
+  check(r.code === 3 && last(r) === "up-to-date", "auto with the pinned build current: up to date, even on a metered link", describe(r));
+  // A mismatch from auto is the same refusal as a press's.
+  r = run(local, { args: ["auto"], env: { CURL_DO: "file:" + other.file } });
+  check(r.code === 6 && last(r) === "checksum-mismatch" && link(r.home, "current") === null, "auto: a mismatch is refused, nothing changed", describe(r));
+  const u = run(local, { args: ["auto", "x"] });
+  check(u.code === 2 && last(u) === "usage", "auto takes nothing after it", describe(u));
+  check(/^\[ "\$mode" = auto \] && net_guard$/m.test(SOURCE), "the guard runs for auto alone");
+  const g = SOURCE.indexOf("[ \"$mode\" = auto ] && net_guard"), d = SOURCE.indexOf("say downloading");
+  check(g > 0 && d > g, "the guard comes before anything is fetched");
 }
 
 // ---- the panel's table is the script's ------------------------------------------------------------

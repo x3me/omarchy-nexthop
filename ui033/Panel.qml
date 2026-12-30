@@ -1041,7 +1041,8 @@ Panel {
                   text: {
                     if (root.hostWidget && root.hostWidget.noService) return "NO SERVICE"
                     var waiting = Agent.waitingWords(root.agentStatus, root.source,
-                      root.hostWidget ? root.hostWidget.engineState : "")
+                      root.hostWidget ? root.hostWidget.engineState : "",
+                      root.hostWidget ? root.hostWidget.autoState : "")
                     if (waiting && !root.agentReady) return waiting.head
                     if (!root.agentReady) return "WAITING"
                     if (root.stale) return "NO DATA FOR " + root.staleForS + " S"

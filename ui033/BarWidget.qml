@@ -322,7 +322,22 @@ BarWidget {
   // session starts it, or starts it again on the new version.
   property string installStage: ""     // downloading | checking | installing
   property string installOutcome: ""   // the last run's, "" before one
-  readonly property bool installing: installProc.running
+  // The session's own install (0.3.3: the engine installed by itself when
+  // there is none it can run), which the card shows as an install under
+  // way, with no second press.
+  readonly property bool autoInstalling: !!(session && session.autoState === "installing")
+  readonly property bool installing: installProc.running || autoInstalling
+  readonly property string shownStage: installProc.running ? installStage
+    : (session ? String(session.autoStage || "") : "")
+  // Once it has put the engine in place, the session starts it; the
+  // reading starts again and the versions are read again, as after a press.
+  readonly property string autoState: session ? String(session.autoState || "") : ""
+  onAutoStateChanged: {
+    if (root.autoState !== "done") return
+    statusProc.running = true
+    root.streamDamaged = false
+    root.checkAgain()
+  }
   Process {
     id: installProc
     command: ["sh", root.pluginDir + "/bin/install-engine"]
@@ -521,7 +536,7 @@ BarWidget {
   // With nothing to read because a step of the person's is missing, the
   // bar says so beside its gauge ("Set up", "!") and its tooltip names the
   // step (agent.js waitingWords); while it only waits, nothing.
-  readonly property var stepWords: agentReady ? null : Agent.waitingWords(agentStatus, source, engineState)
+  readonly property var stepWords: agentReady ? null : Agent.waitingWords(agentStatus, source, engineState, autoState)
   readonly property string barLabel: {
     if (netState === "no-agent")
       return root.stepWords && root.stepWords.mark ? String(root.stepWords.mark) : ""
