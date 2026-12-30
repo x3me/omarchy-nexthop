@@ -85,8 +85,9 @@ function start(retire, probe) {
     const { s } = start();
     installed(s, o);
     L.onRetired(s, 1, held, 0);
-    const again = L.onRetired(s, 0, clean, 0);
-    check(count(again, "install") === 0, `after ${o}, a retirement confirmed again: no second automatic install`, again);
+    const again = L.onRetired(s, 0, clean, 0).concat(L.onProbe(s, "free", 0));
+    check(count(again, "install") === 0 && count(again, "probe") === 0,
+      `after ${o}, a retirement confirmed again: no second automatic install, nor HopSense asked for one`, again);
   }
 }
 
@@ -255,6 +256,17 @@ for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-serv
   L.useHopSense(s);
   const a = installed(s, "done");
   check(count(a, "start") === 0 && count(a, "retire") === 0 && s.auto.state === "stopped", "a completion under another source starts nothing", a);
+}
+{
+  // A yield is never undone by an install's answer, in either order.
+  const { s } = start();
+  exit(s, 4);
+  const a = installed(s, "up-to-date");
+  check(s.engine === "yielded" && count(a, "start") + count(a, "retire") + count(a, "look") === 0, "yielded, then up to date: left yielded", a);
+  const t = start();
+  installed(t.s, "up-to-date");
+  const b = exit(t.s, 4);
+  check(t.s.engine === "yielded" && count(b, "start") + count(b, "retire") === 0, "up to date, then the yield: left yielded", b);
 }
 {
   // A damaged engine (65): the press's; the automatic run would say repair.

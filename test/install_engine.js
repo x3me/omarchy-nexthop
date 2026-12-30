@@ -100,8 +100,11 @@ for a in "$@"; do [ "$prev" = "--output" ] && out=$a; prev=$a; done
 case \${CURL_DO:-} in
   file:*) cp "\${CURL_DO#file:}" "$out" ;;
   gate:*) g=\${CURL_DO#gate:}; src=\${g#*:}; g=\${g%%:*}
+          # Opened first, as curl opens its output at the first byte, and
+          # written once the gate opens.
+          exec 3>"$out" || exit 23
           n=0; while [ ! -e "$g" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
-          cp "$src" "$out" ;;
+          cat "$src" >&3 || exit 23 ;;
   exit:*) [ -n "$out" ] && printf 'partial' > "$out"; exit "\${CURL_DO#exit:}" ;;
 esac
 `);
@@ -886,6 +889,26 @@ for (const [rc, code, word] of [
   check(calls === 1, "one transfer in all", calls);
   check(!progress().some((l) => /^stage /.test(l)), "no stage once it is over");
 }
+// An install killed outright (its whole group, the transfer too) leaves its
+// stage file behind: it is the lock that says whether one runs, never the
+// file.
+{
+  const h = home();
+  const logs = fs.mkdtempSync(path.join(root, "logs-"));
+  const gate = path.join(root, "gate-k-" + n);
+  const env = { PATH: stubs + ":" + tools, HOME: h, STUB_LOG: logs, ENGINE_MARK: path.join(logs, "ran"), CURL_DO: "gate:" + gate + ":" + good.file };
+  const w = spawn(REAL.sh, [local, "auto"], { env, stdio: "ignore", detached: true });
+  const progress = () => (spawnSync(REAL.sh, [local, "progress"], { env, encoding: "utf8" }).stdout || "").split("\n").filter(Boolean);
+  const until = Date.now() + 10000;
+  while (!progress().includes("stage downloading") && Date.now() < until) spawnSync(REAL.sleep, ["0.05"]);
+  process.kill(-w.pid, "SIGKILL");
+  const end = Date.now() + 5000;
+  while (progress().includes("running yes") && Date.now() < end) spawnSync(REAL.sleep, ["0.05"]);
+  check(fs.existsSync(path.join(eroot(h), ".stage")), "killed outright: its stage file is left behind");
+  check(progress().includes("running no") && !progress().some((l) => /^stage /.test(l)),
+    "and progress says none runs, with no stage: the lock decides, not the file", JSON.stringify(progress()));
+  fs.writeFileSync(gate, "go");
+}
 // The same, the gate opening before B's lock: B's auto is up to date straight away.
 {
   const h = home();
@@ -1007,6 +1030,26 @@ for (const [rc, code, word] of [
     "the folder removed and made again: removed, and the new folder untouched", r.code + " " + fs.readdirSync(eroot(r.home)).join(","));
   r = held((script, hh) => fs.rmSync(eroot(hh), { recursive: true, force: true }));
   check(r.code !== 0 && !fs.existsSync(eroot(r.home)), "the folder removed: never made again by the install", r.code);
+}
+// The folder removed and made again by another install in the last
+// moment before this one is put in place (the served engine does it as it
+// is started to say its version): this run's lock is no longer the
+// folder's, and the other install's build is not touched.
+{
+  const file = path.join(root, "engine-recreator");
+  fs.writeFileSync(file, "#!" + REAL.sh + "\n"
+    + 'case "$1" in --version)\n'
+    + '  r=$HOME/.local/share/nexthop-engine\n'
+    + '  rm -rf "$r"; mkdir -p "$r/versions/$THEIRS"; : > "$r/.lock"; printf theirs > "$r/versions/$THEIRS/nexthop-engine"\n'
+    + `  printf '%s\\n' "Nexthop ${V} (protocol 1, spec 1.3.5) recreator"; exit 0 ;; esac\n`, { mode: 0o644 });
+  const sum = spawnSync(REAL.sha256sum, [file], { encoding: "utf8" }).stdout.split(" ")[0];
+  const script = pinnedTo(sum, goodArm.sum);
+  const r = run(script, { args: ["auto"], env: { CURL_DO: "file:" + file, THEIRS: `${V}-${sum}` } });
+  const theirs = path.join(eroot(r.home), "versions", `${V}-${sum}`, "nexthop-engine");
+  check(r.code === 17 && fs.existsSync(theirs) && fs.readFileSync(theirs, "utf8") === "theirs"
+    && fs.readdirSync(eroot(r.home)).sort().join(",") === ".lock,versions",
+    "made again just before it is put in place: removed, the other install's build untouched, nothing written there",
+    describe(r) + " " + fs.readdirSync(eroot(r.home)).join(","));
 }
 
 // ---- a file that cannot be run is never made current ---------------------------------------------
