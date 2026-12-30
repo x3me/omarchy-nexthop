@@ -60,6 +60,17 @@ function start(retire, probe) {
   const acts = [].concat(L.onStart(s), L.onRetired(s, 0, clean, 0), L.onProbe(s, "free", 0));
   check(count(acts, "install") === 0, "a bar's own session (not supervising) never installs", acts);
 }
+{
+  // Once a session: 0.2's lock held and let go again later does not ask
+  // for a second automatic install, whatever the first one ended with.
+  for (const o of ["tried", "up-to-date", "failed"]) {
+    const { s } = start();
+    installed(s, o);
+    L.onRetired(s, 1, held, 0);
+    const again = L.onRetired(s, 0, clean, 0);
+    check(count(again, "install") === 0, `after ${o}, a retirement confirmed again: no second automatic install`, again);
+  }
+}
 
 // ---- what it ends with ----------------------------------------------------------------------------
 {
