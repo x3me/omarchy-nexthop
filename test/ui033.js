@@ -47,7 +47,7 @@ const DISCLOSE = "Enabling Nexthop downloads its engine (about 10 MB) from hopse
     && remove.indexOf('while pgrep -u "$USER" -x nexthop-engine >/dev/null; do sleep 1; done') < rm && rm > 0
     && remove.indexOf("```", remove.indexOf("omarchy plugin remove")) < remove.indexOf("flock"),
     "Remove: the plugin, then, apart and optional, the wait for an install and the engine, then the history");
-  check(/reload of the shell while it runs[\s\S]{0,200}does not cut it short/.test(flatAll) && /Disabled meanwhile, it finishes and nothing starts the engine until Nexthop is enabled again; removed meanwhile, nothing is put in place\./.test(flatAll),
+  check(/reload of the shell while it runs[\s\S]{0,200}does not cut it short/.test(flatAll) && /Disabled meanwhile, it finishes and nothing starts the engine until Nexthop is enabled again; removed meanwhile \(and not added back before it ends\), nothing is put in place\. If the engine it replaces still works and the new one cannot be fetched \(no network, a failed download\), the working one goes on measuring\./.test(flatAll),
     "the README says a download outlives a reload, and what a disable or removal during it does");
 }
 

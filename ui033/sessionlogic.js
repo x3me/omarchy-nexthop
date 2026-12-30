@@ -69,9 +69,18 @@
 //   already on the current build, whichever came first, the launch that
 //   found nothing or the script's answer. A Service whose source changed
 //   since the install began, or that no longer supervises, starts nothing.
-//   Every press to install goes through the Service too: one install at a
-//   time, bound to the source it was asked under, and its result settles
-//   any automatic wait.
+//   When the script put nothing new in place (offline, a failure, tried)
+//   and the launch found no engine, a usable one may be there all the same
+//   (an install begun before a reload, for another pin, that finished):
+//   asked of `progress` (`current`), and started once if so; its wait or
+//   its failure stand, and the failed build is never run (bin/agent runs
+//   only current). Every press to install goes through the Service too:
+//   one install at a time, bound to the source it was asked under; its
+//   result settles any automatic wait, and what it put in place starts
+//   after nexthopd's retirement is asked again, as an automatic one does.
+// - The last start of an engine an install put in place asks again: an
+//   automatic one never starts over a yield to HopSense that came while it
+//   waited (a press does: it is the person's).
 
 var LOCK_TRIES = 6;          // exit 3s in a row before the holder is named
 var RETIRE_AGAIN_MS = 60000; // nexthopd not gone yet: look again
@@ -116,8 +125,10 @@ function initialState(supervise) {
         stage: "",          // the stage the install under way says
         compare: null,      // asking which build the engine runs: { tries }
         adopted: false,     // an engine put in place by another install, started
+        verify: false,      // asking progress whether a usable engine is in place
+        needLast: false,    // asking progress for the failure a "tried" stands for
         lastPress: "",      // the last press's outcome
-        afterInstall: false,// an install put the engine in place: start it
+        afterInstall: false,// an install put the engine in place: "auto" | "press"
         engineSeq: 0,       // one more each time that engine is started
         fresh: false,       // the next start is of an engine the bars may not have seen
     };
@@ -153,25 +164,31 @@ function _refresh(s, acts) {
 }
 
 /** Start the engine an install put in place, once nexthopd's retirement is
- *  asked again (onRetired). */
-function _startPlaced(s, acts, text) {
-    s.afterInstall = true;
+ *  asked again (onRetired): `kind` "auto" or "press". */
+function _startPlaced(s, acts, text, kind) {
+    s.afterInstall = kind || "auto";
     s.compare = null;
     acts.push({ do: "log", text: text }, { do: "retire" });
     return acts;
 }
 
-/** The script found an intact engine in place that this Service did not
- *  put there (up to date, kept). Started once if no engine could be
- *  started; asked which build it runs if one runs. */
-function _adopt(s, now, acts) {
+/** After an automatic run's answer, or a launch that found no engine
+ *  after it: `current`, the script said an intact engine is in place (up
+ *  to date, kept), else it put nothing new there. Started once if no
+ *  engine could be started (when the script did not say so, only once
+ *  progress finds a usable one); asked which build it runs if one runs. */
+function _adopt(s, now, acts, current) {
     if (s.adopted || !s.supervise || s.source !== "engine") return acts;
     if (ADOPT_FROM.indexOf(s.engine) >= 0) {
+        if (!current) {
+            if (!s.verify) { s.verify = true; acts.push({ do: "look", ms: 0 }); }
+            return acts;
+        }
         s.adopted = true;
         s.auto.state = "done";
-        return _startPlaced(s, acts, "the engine is in place: starting it");
+        return _startPlaced(s, acts, "the engine is in place: starting it", "auto");
     }
-    if (s.engine === "running" && !s.compare) {
+    if (current && s.engine === "running" && !s.compare) {
         s.compare = { tries: 0 };
         acts.push({ do: "look", ms: Math.max(0, s.startedAt + COMPARE_AFTER_MS - now) });
     }
@@ -182,6 +199,8 @@ function _set(s, src, acts) {
     if (src === s.source) return;
     s.source = src;
     s.gen += 1;
+    s.afterInstall = false;   // a start asked under the source before is dropped
+    s.verify = false;
     acts.push({ do: "log", text: "reading " + (src === "hopsense" ? "HopSense" : "Nexthop's engine") });
 }
 
@@ -229,10 +248,16 @@ function onRetired(s, code, facts, now) {
     else if (confirmed && s.source === "engine") {
         if (s.afterInstall) {
             // The engine an install put in place: started, or started
-            // again on it, now that nexthopd is still gone.
+            // again on it, now that nexthopd is still gone; an automatic
+            // one not over a yield that came while it waited.
+            var kind = s.afterInstall;
             s.afterInstall = false;
-            s.fresh = true;
             if (s.engine === "old-running") s.engine = "";
+            if (kind === "auto" && s.engine === "yielded") {
+                acts.push({ do: "log", text: "the engine gave way to HopSense; the one put in place waits for a press" });
+                return acts;
+            }
+            s.fresh = true;
             return acts.concat(restartEngine(s, now));
         }
         _reset(s);
@@ -277,6 +302,13 @@ function onProbe(s, answer, now) {
     return acts;
 }
 
+/** An automatic run answered this session with something other than
+ *  putting the engine in place itself, and nothing more is under way. */
+function _answered(s) {
+    return ["current", "held", "stopped"].indexOf(s.auto.state) >= 0
+        && s.auto.outcome !== "" && s.auto.outcome !== "repair";
+}
+
 // Exits after which the engine waits for a press.
 var AT_REST = ["missing", "yielded", "parent-gone", "incompatible", "damaged"];
 
@@ -301,9 +333,9 @@ function onExit(s, code, ranMs, now, engineExit, backoff) {
     if (AT_REST.indexOf(why) >= 0) {
         s.engine = why;
         if (ADOPT_FROM.indexOf(why) >= 0) s.fresh = true;
-        // The script already said an intact engine is in place: the launch
-        // that found nothing came second.
-        if (s.auto.state === "current") _adopt(s, now, acts);
+        // The script already answered: the launch that found nothing came
+        // second.
+        if (_answered(s)) _adopt(s, now, acts, s.auto.state === "current");
         return acts;
     }
     if (why === "waiting") {
@@ -367,18 +399,31 @@ function onInstalled(s, outcome, now, next, found) {
         s.lastPress = outcome;
         acts.push({ do: "log", text: "install pressed: " + outcome });
         if (!same) return acts;
+        var waiting = ["held", "waiting", "checking"].indexOf(s.auto.state) >= 0;
         if (found(outcome)) {
             // The press settles any automatic wait: nothing left to do by
-            // itself.
+            // itself. What it put in place starts once nexthopd's
+            // retirement is asked again, as an automatic placement does.
             acts.push({ do: "installCancel" });
             if (s.watch) { s.watch = null; s.stage = ""; acts.push({ do: "lookCancel" }); }
-            if (["held", "waiting", "checking"].indexOf(s.auto.state) >= 0) s.auto.state = "current";
+            if (waiting) s.auto.state = "current";
             s.auto.due = false;
-            s.fresh = true;
-            return acts.concat(restartEngine(s, now));
+            return _startPlaced(s, acts, "the engine is installed: starting it", "press");
         }
-        // A wait whose timer went off while the press ran goes on now.
-        if (s.auto.due && s.auto.state === "held") return _refresh(s, acts);
+        // A download that did not match is the press's from now on: the
+        // automatic one, still unclaimed, would fetch the same again.
+        if (outcome === "checksum-mismatch" && waiting) {
+            acts.push({ do: "installCancel" });
+            if (s.watch) { s.watch = null; s.stage = ""; }
+            s.auto.state = "stopped";
+            s.auto.outcome = outcome;
+            s.auto.again = -1;
+            s.auto.due = false;
+            return acts;
+        }
+        // A wait whose timer went off while the press ran, or whose gates
+        // were being asked, goes on now, gates first.
+        if (s.auto.state === "checking" || (s.auto.due && s.auto.state === "held")) return _refresh(s, acts);
         return acts;
     }
     var tries = outcome === "offline" ? ++s.auto.offline : outcome === "busy" ? ++s.auto.busy : 1;
@@ -389,14 +434,16 @@ function onInstalled(s, outcome, now, next, found) {
     acts.push({ do: "log", text: "installing the engine by itself: " + outcome
         + (s.auto.again >= 0 ? "; looks again in " + Math.round(s.auto.again / 1000) + " s" : "") });
     if (!same) return acts;
-    if (n.state === "done") return _startPlaced(s, acts, "the engine is installed: starting it");
+    if (n.state === "done") return _startPlaced(s, acts, "the engine is installed: starting it", "auto");
     if (n.state === "waiting") {
         s.watch = { since: now };
         acts.push({ do: "look", ms: watchMs(0) });
         return acts;
     }
-    if (n.state === "current") return _adopt(s, now, acts);
     if (n.again >= 0) acts.push({ do: "installLater", ms: n.again });
+    // A "tried" may stand for a failure a run before a reload had: asked.
+    if (outcome === "tried") { s.needLast = true; acts.push({ do: "look", ms: 0 }); }
+    if (outcome !== "repair") _adopt(s, now, acts, n.state === "current");
     return acts;
 }
 
@@ -433,11 +480,25 @@ function onProgress(s, facts, now) {
             soon(watchMs(el));
         }
     }
+    if (s.needLast) {
+        // The failure behind "tried", when the last run that acted had one.
+        s.needLast = false;
+        if (f.last && f.last.code !== 0 && s.auto.state === "stopped" && s.auto.outcome === "tried") s.auto.outcome = f.last.word;
+    }
+    if (s.verify) {
+        // A usable engine in place after all (bin/agent still checks it
+        // before it runs it): started once, its wait or failure standing.
+        s.verify = false;
+        if (f.current === true && ADOPT_FROM.indexOf(s.engine) >= 0 && !s.adopted && s.supervise && s.source === "engine") {
+            s.adopted = true;
+            _startPlaced(s, acts, "a usable engine is in place: starting it", "auto");
+        }
+    }
     if (s.compare) {
         if (f.engine === "other" && s.engine === "running" && !s.adopted && s.supervise && s.source === "engine") {
             s.adopted = true;
             s.auto.state = "done";
-            _startPlaced(s, acts, "the engine runs a build that is no longer current: starting the current one");
+            _startPlaced(s, acts, "the engine runs a build that is no longer current: starting the current one", "auto");
         } else if (f.engine === "current" || f.engine === "other" || s.engine !== "running") {
             s.compare = null;
         } else if (++s.compare.tries < COMPARE_TRIES) {

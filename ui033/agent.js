@@ -918,16 +918,21 @@ function installOutcome(code) {
 }
 
 /** `install-engine progress [<pid>]`: { running: true, false or null when
- *  not said; stage: a stage or ""; last: { code, word } or null; engine:
- *  "current", "other", "unknown" or "" when not asked }. */
+ *  not said; stage: a stage or ""; last: { code, word } of the last run
+ *  that fetched or changed something, or null (a word that is not its
+ *  code's own is not believed); current: whether current names an
+ *  executable file, true, false or null when not said; engine: "current",
+ *  "other", "unknown" or "" when not asked }. */
 function progressFacts(text) {
-    var out = { running: null, stage: "", last: null, engine: "" };
+    var out = { running: null, stage: "", last: null, current: null, engine: "" };
     var lines = String(text || "").split("\n");
     for (var i = 0; i < lines.length; i++) {
         var w = lines[i].trim().split(/\s+/);
         if (w[0] === "running" && (w[1] === "yes" || w[1] === "no")) out.running = w[1] === "yes";
         else if (w[0] === "stage" && INSTALL_STAGES.indexOf(w[1]) >= 0) out.stage = w[1];
-        else if (w[0] === "last" && /^\d+$/.test(w[1] || "") && w[2]) out.last = { code: Number(w[1]), word: w[2] };
+        else if (w[0] === "last" && /^\d+$/.test(w[1] || "") && w[2] && INSTALL_EXITS[Number(w[1])] === w[2])
+            out.last = { code: Number(w[1]), word: w[2] };
+        else if (w[0] === "current" && (w[1] === "yes" || w[1] === "no")) out.current = w[1] === "yes";
         else if (w[0] === "engine" && ["current", "other", "unknown"].indexOf(w[1]) >= 0) out.engine = w[1];
     }
     return out;

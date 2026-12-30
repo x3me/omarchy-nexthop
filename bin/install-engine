@@ -15,8 +15,11 @@
 # Service lives. The install holds its lock to the end and leaves its stage
 # (`.stage`) and its result (`.result`, "<code> <word>") beside the
 # versions, which `install-engine progress` reads (`running yes|no`, `stage
-# <word>`, `last <code> <word>`), for its own Service and for one started
-# later; `progress <pid>` also says whether the engine running as that pid
+# <word>`, `last <code> <word>`: the last run that fetched or changed
+# something, never one that only looked; `current yes|no`: whether current
+# names an executable file, which bin/agent still checks before it runs
+# it), for its own Service and for one started later; `progress <pid>`
+# also says whether the engine running as that pid
 # is the current build (`engine current`), another installed one (`engine
 # other`) or cannot be told (`engine unknown`). An install that outlives
 # the plugin, or whose folder was removed under it, puts nothing in place
@@ -90,8 +93,11 @@ readonly NEED_KB=32768
 
 say() { printf '%s\n' "$1"; }
 # Once the lock is held (`locked`), the stage and the result are also left
-# beside the versions, written whole by one rename, for `progress`.
+# beside the versions, written whole by one rename, for `progress`: the
+# result only of a run that fetched or changed something (`acted`), so a
+# later look (up to date, tried, busy) never hides a failure before it.
 locked=""
+acted=""
 # ours: the lock this run holds is still the engine folder's (no /proc:
 # taken as so). A folder removed under a run, or made again by another
 # install, is never written to by it.
@@ -110,7 +116,7 @@ finish() {   # finish <code> <word> <sentence>
   fi
   printf 'install-engine: %s\n' "$3" >&2
   say "$2"
-  leave result "$1 $2"
+  [ -z "$acted" ] || leave result "$1 $2"
   [ -z "$locked" ] || rm -f "$root/.stage" 2>/dev/null
   exit "$1"
 }
@@ -233,6 +239,7 @@ if [ "$mode" = progress ]; then
     r=$(head -c 64 "$root/.result" 2>/dev/null | head -n 1)
     case $r in [0-9]" "[a-z]* | [0-9][0-9]" "[a-z]*) say "last $r" ;; esac
   fi
+  if [ -L "$current" ] && [ -f "$current" ] && [ -x "$current" ]; then say "current yes"; else say "current no"; fi
   if [ -n "$pid" ]; then
     # The file that process runs, against the one current names, both
     # whole paths: a build replaced under it (" (deleted)") is still the
@@ -428,6 +435,7 @@ fi
 if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
   if [ ! -x "$root/$target" ]; then
     [ "$mode" = auto ] && finish 14 repair "Nexthop's engine $VERSION is here but cannot be run; press Install engine again"
+    acted=1
     chmod 755 "$root/$target" 2>/dev/null && [ -x "$root/$target" ] \
       || finish 1 failed "could not make Nexthop's engine $VERSION executable again"
     if [ "$old" = "$target" ]; then
@@ -437,6 +445,7 @@ if [ -f "$root/$target" ] && digest_ok "$root/$target"; then
   if [ "$old" = "$target" ]; then
     finish 3 up-to-date "Nexthop's engine $VERSION is installed and current"
   fi
+  acted=1
   switch
   finish 0 "done" "Nexthop's engine $VERSION is current again"
 fi
@@ -482,6 +491,7 @@ claim() {
 [ "$mode" = auto ] && { net_guard; claim; }
 
 # ---- a private folder ------------------------------------------------------------
+acted=1
 roomy "$root" || no_room "$root"
 umask 077
 stage=$(mktemp -d "$root/.staging.XXXXXXXX") || {

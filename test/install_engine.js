@@ -883,6 +883,8 @@ for (const [rc, code, word] of [
     JSON.stringify(progress()) + " " + link(h, "current"));
   r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file, CURL_COUNT: count } });
   check(r.code === 3 && r.calls === 0, "B looks again: up to date, nothing fetched", describe(r));
+  check(progress().includes("last 0 done") && progress().includes("current yes"),
+    "and the last result is still the install's, with an engine current", JSON.stringify(progress()));
   const b = spawnSync(REAL.sh, [AGENT, "engine", "--version"], { env, encoding: "utf8" });
   check(b.status === 0 && /^Nexthop /.test(b.stdout), "and B's launch now finds the engine", b.status + " " + b.stdout);
   const calls = fs.existsSync(count) ? fs.readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0;
@@ -937,6 +939,9 @@ for (const [rc, code, word] of [
   check(/last 6 checksum-mismatch/.test(p), "progress: the mismatch is the last result", p);
   const r = run(local, { home: h, args: ["auto"], env: { CURL_DO: "file:" + good.file } });
   check(r.code === 16 && r.calls === 0, "and auto after it: tried", describe(r));
+  const p2 = spawnSync(REAL.sh, [local, "progress"], { env, encoding: "utf8" }).stdout;
+  check(/last 6 checksum-mismatch/.test(p2) && /current no/.test(p2),
+    "a run that only looked (tried) leaves the failure before it as the last result; nothing current", p2);
   const busyRun = (() => {
     const hh = home();
     fs.mkdirSync(eroot(hh), { recursive: true });

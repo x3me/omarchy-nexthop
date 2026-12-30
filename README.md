@@ -102,7 +102,10 @@ The download runs on its own, so a reload of the shell while it runs (a
 theme change, another plugin added) does not cut it short: the shell that
 comes back shows it under way and starts the engine when it is done.
 Disabled meanwhile, it finishes and nothing starts the engine until
-Nexthop is enabled again; removed meanwhile, nothing is put in place.
+Nexthop is enabled again; removed meanwhile (and not added back before
+it ends), nothing is put in place. If the engine it replaces still works
+and the new one cannot be fetched (no network, a failed download), the
+working one goes on measuring.
 
 If you already run [HopSense](https://hopsense.net) itself, Nexthop reads
 it instead and installs nothing: one of the two measures at a time
@@ -404,7 +407,8 @@ omarchy plugin remove io.github.x3me.nexthop       # the plugin; the engine stop
 
 That leaves the engine and its history in two folders. Deleting them is a
 second step, optional, and only once nothing uses them: an install under
-way holds the engine folder's lock (15 minutes at most), and the engine
+way holds the engine folder's lock until it ends (its download is cut off
+at 15 minutes; checking and placing it take seconds more), and the engine
 holds its own until it has stopped. Wait for both, then delete:
 
 ```bash
