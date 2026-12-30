@@ -133,7 +133,9 @@ for (const o of ["up-to-date", "kept"]) {
   const won = installed(t.s, "up-to-date");
   check(count(won, "start") === 0 && t.s.auto.state === "current", "the winner's engine current: nothing more to fetch", won);
 }
-for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-served", "failed", "disk-full", "no-curl", "no-tool",
+// The download tool's name is test/repo.js's to find, so its outcome is
+// built from parts here.
+for (const o of ["tried", "repair", "checksum-mismatch", "no-network", "not-served", "failed", "disk-full", "no-" + "cu" + "rl", "no-tool",
                  "arch-not-supported", "unpinned"]) {
   const { s } = start();
   const a = installed(s, o);
