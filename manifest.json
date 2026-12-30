@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.x3me.nexthop",
   "name": "Nexthop",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "author": "Extreme Labs",
   "license": "MIT",
   "description": "Splits your Wi-Fi from your ISP, hop by hop. Latency, jitter and loss on both legs of your connection, with history, outage detection and speed tests, measured by HopSense's open-source agent on this computer.",
@@ -22,8 +22,8 @@
     "service"
   ],
   "entryPoints": {
-    "barWidget": "ui032/BarWidget.qml",
-    "service": "ui032/Service.qml"
+    "barWidget": "ui033/BarWidget.qml",
+    "service": "ui033/Service.qml"
   },
   "barWidget": {
     "displayName": "Nexthop",

@@ -382,7 +382,7 @@ omarchy plugin validate .
 ```
 
 The QML and JavaScript live in a folder named for the release that last
-changed them (`ui032/`, since 0.3.2), and both of the manifest's entry points name it:
+changed them (`ui033/`, since 0.3.3), and both of the manifest's entry points name it:
 the shell reuses a component it has compiled at the same URL, so a release
 that changes the UI moves it to a fresh folder, or `omarchy plugin update`
 leaves the old code running until the shell restarts. The tests read their
