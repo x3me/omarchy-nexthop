@@ -994,13 +994,16 @@ for (const [rc, code, word] of [
   let r = held((script) => fs.unlinkSync(script));
   check(r.code === 17 && link(r.home, "current") === null && versionsIn(r.home).length === 0 && strays(r.home).length === 0,
     "the plugin removed during the download: removed, nothing put in place, nothing left", r.code + " " + snapshot(r.home));
+  // Made again by another install, with the same build of its own in it.
+  const theirs = (hh) => path.join(eroot(hh), "versions", `${V}-${good.sum}`, "nexthop-engine");
   r = held((script, hh) => {
     fs.rmSync(eroot(hh), { recursive: true, force: true });
-    fs.mkdirSync(eroot(hh), { recursive: true });
+    fs.mkdirSync(path.dirname(theirs(hh)), { recursive: true });
     fs.writeFileSync(path.join(eroot(hh), ".lock"), "");
-    fs.writeFileSync(path.join(eroot(hh), "theirs"), "x");
+    fs.writeFileSync(theirs(hh), "theirs");
   });
-  check(r.code === 17 && fs.readdirSync(eroot(r.home)).sort().join(",") === ".lock,theirs",
+  check(r.code === 17 && fs.readdirSync(eroot(r.home)).sort().join(",") === ".lock,versions"
+    && fs.existsSync(theirs(r.home)) && fs.readFileSync(theirs(r.home), "utf8") === "theirs",
     "the folder removed and made again: removed, and the new folder untouched", r.code + " " + fs.readdirSync(eroot(r.home)).join(","));
   r = held((script, hh) => fs.rmSync(eroot(hh), { recursive: true, force: true }));
   check(r.code !== 0 && !fs.existsSync(eroot(r.home)), "the folder removed: never made again by the install", r.code);
