@@ -963,12 +963,19 @@ for (const [rc, code, word] of [
 // ---- progress <pid>: the build that engine runs, against current ------------------------------
 {
   const hh = home();
-  const real = fs.realpathSync(REAL.sleep);
+  // The stand-in engine: a copy of node waiting, not of sleep. A multicall
+  // coreutils (uutils, Ubuntu 26.04's) picks its tool by its own file name,
+  // so `sleep` copied as nexthop-engine exits at once and there is no
+  // process left to look at.
+  const real = fs.realpathSync(process.execPath);
+  const WAIT = ["-e", "setTimeout(() => {}, 30000)"];
   const mk = (v, sum) => {
     const d = path.join(eroot(hh), "versions", `${v}-${sum}`);
     fs.mkdirSync(d, { recursive: true });
-    fs.copyFileSync(real, path.join(d, "nexthop-engine"));
-    fs.chmodSync(path.join(d, "nexthop-engine"), 0o755);
+    const f = path.join(d, "nexthop-engine");
+    // A link where the file system allows one (no 100 MB copy; and never
+    // a chmod through it, which would touch node itself), else a copy.
+    try { fs.linkSync(real, f); } catch (_) { fs.copyFileSync(real, f); fs.chmodSync(f, 0o755); }
     return target(v, sum);
   };
   const a = mk(V, good.sum), b = mk("0.1.97", older.sum);
@@ -976,8 +983,8 @@ for (const [rc, code, word] of [
   fs.symlinkSync(a, cur);
   const prog = (args) => (spawnSync(REAL.sh, [local, "progress"].concat(args), { env: { PATH: tools, HOME: hh }, encoding: "utf8" }).stdout || "")
     .split("\n").filter(Boolean);
-  const e = spawn(path.join(eroot(hh), a), ["30"]);
-  const q = spawn(real, ["30"]);
+  const e = spawn(path.join(eroot(hh), a), WAIT);
+  const q = spawn(real, WAIT);
   const until = Date.now() + 5000;
   while (!prog([String(e.pid)]).includes("engine current") && Date.now() < until) spawnSync(REAL.sleep, ["0.05"]);
   check(prog([String(e.pid)]).includes("engine current"), "progress <pid>: the engine runs the current build", JSON.stringify(prog([String(e.pid)])));
